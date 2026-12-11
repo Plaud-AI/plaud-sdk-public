@@ -389,14 +389,15 @@ class SyncManager private constructor() : SyncManagerProtocol {
         }
 
         val outputDir = RecordingStore.exportDir
+        val exportOption = RecordingStore.audioExportFormat
         wifiCurrentFileName = RecordingStore.allFiles.firstOrNull { it.sessionId == sessionId }?.name
-        AppLog.i(TAG, "WiFi export start: sessionId=$sessionId")
+        AppLog.i(TAG, "WiFi export start: sessionId=$sessionId, format=${exportOption.rawValue}")
 
         try {
             PlaudDeviceAgent.exportAudioViaWiFi(
                 sessionId = sessionId,
                 outputDir = outputDir,
-                format = AudioExportFormat.MP3,
+                format = exportOption.toSdkFormat(),
                 channels = 1,
                 callback = object : AudioExporter.ExportCallback {
                     override fun onProgress(progress: Int, message: String) {
@@ -593,22 +594,15 @@ class SyncManager private constructor() : SyncManagerProtocol {
     }
 
     override fun exportAudio(file: RecordingFile, completion: (Result<File>) -> Unit) {
-        val outputDir = RecordingStore.exportDir
-        PlaudDeviceAgent.exportAudio(
-            sessionId = file.sessionId,
-            outputDir = outputDir,
-            format = AudioExportFormat.MP3,
-            channels = 1,
-            callback = object : AudioExporter.ExportCallback {
-                override fun onProgress(progress: Int, message: String) { }
-                override fun onComplete(outputFile: File) {
-                    completion(Result.success(outputFile))
-                }
-                override fun onError(error: String) {
-                    completion(Result.failure(SyncError.ExportFailed(error)))
-                }
-            }
-        )
+        // Recordings are removed from hardware after sync, so Export Audio shares the synced local
+        // file directly (works even when the hardware device is disconnected).
+        val localFile = RecordingStore.resolveLocalFile(file)
+            ?: RecordingStore.allFiles.firstOrNull { it.id == file.id }?.let { RecordingStore.resolveLocalFile(it) }
+        if (localFile != null) {
+            completion(Result.success(localFile))
+            return
+        }
+        completion(Result.failure(SyncError.FileNotSynced()))
     }
 
     // MARK: - Internal callbacks
@@ -782,13 +776,12 @@ class SyncManager private constructor() : SyncManagerProtocol {
             )
         }
 
+        val exportOption = RecordingStore.audioExportFormat
+        AppLog.i(TAG, "BLE export start: sessionId=$nextSessionId, format=${exportOption.rawValue}")
         PlaudDeviceAgent.exportAudio(
             sessionId = nextSessionId,
             outputDir = RecordingStore.exportDir,
-            // MP3 (LAME mono 32kbps, matches iOS BLE sync): plays everywhere AND transcribes —
-            // the backend's opus pipeline currently returns empty results (see sdk-requests doc),
-            // and the upload API rejects wav (FILE_TYPE_INVALID).
-            format = AudioExportFormat.MP3,
+            format = exportOption.toSdkFormat(),
             channels = 1,
             callback = object : AudioExporter.ExportCallback {
                 override fun onProgress(progress: Int, message: String) {

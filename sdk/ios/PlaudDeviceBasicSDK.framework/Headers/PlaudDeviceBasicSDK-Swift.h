@@ -524,6 +524,7 @@ SWIFT_RESILIENT_CLASS("_TtC19PlaudDeviceBasicSDK14PlaudBleDevice")
 - (nonnull instancetype)initWithSn:(NSString * _Nonnull)sn OBJC_DESIGNATED_INITIALIZER;
 @end
 
+@class NSNumber;
 @protocol PlaudDeviceAgentProtocol;
 enum PlaudDownloadFormat : NSInteger;
 
@@ -531,6 +532,12 @@ SWIFT_CLASS("_TtC19PlaudDeviceBasicSDK16PlaudDeviceAgent")
 @interface PlaudDeviceAgent : NSObject
 SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, strong) PlaudDeviceAgent * _Nonnull shared;)
 + (PlaudDeviceAgent * _Nonnull)shared SWIFT_WARN_UNUSED_RESULT;
+/// Objective-C bridge for reading currently active supported device models (array of NSNumber wrapping PlaudDeviceModel.rawValue).
+@property (nonatomic, readonly, copy) NSArray<NSNumber *> * _Nonnull supportedModels;
+/// Returns whether the given serial number belongs to one of the configured supported device models.
++ (BOOL)isSupportedDeviceWithSn:(NSString * _Nullable)sn SWIFT_WARN_UNUSED_RESULT;
+/// Returns whether the given BleDevice belongs to one of the currently configured supported device models.
++ (BOOL)isSupportedDevice:(BleDevice * _Nullable)bleDevice SWIFT_WARN_UNUSED_RESULT;
 /// 当前 BLE 下载速度(KB/s)。与 <code>PlaudWiFiAgent.currentDownloadSpeedKBps</code> 对称，App 两端可用同一套读取逻辑。
 @property (nonatomic, readonly) double currentDownloadSpeedKBps;
 /// 格式化下载速度字符串(如 “1.2 MB/s” / “300.0 KB/s”)。
@@ -545,7 +552,9 @@ SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, strong) PlaudDeviceA
 /// Current recording file or sync (download) file sessionId
 - (nonnull instancetype)init SWIFT_UNAVAILABLE;
 + (nonnull instancetype)new SWIFT_UNAVAILABLE_MSG("-init is unavailable");
-/// Initialize SDK (recommended)
+/// Objective-C bridge for SDK initialization with custom supported device models.
+- (void)initSDKWithUserAccessToken:(NSString * _Nonnull)userAccessToken customDomain:(NSString * _Nonnull)customDomain extra:(NSDictionary<NSString *, NSString *> * _Nonnull)extra supportedModels:(NSArray<NSNumber *> * _Nonnull)supportedModels SWIFT_METHOD_FAMILY(none);
+/// Initialize SDK (recommended, defaults to [.notePro, .notePinS]).
 /// \param userAccessToken User Access Token (JWT)，用于设备认证、sn-sign、gen-key。
 /// 握手 token 自动从 JWT sub 字段解析，无需手动传入。
 ///
@@ -555,7 +564,7 @@ SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, strong) PlaudDeviceA
 /// \param extra 额外参数（可选）
 ///
 - (void)initSDKWithUserAccessToken:(NSString * _Nonnull)userAccessToken customDomain:(NSString * _Nonnull)customDomain extra:(NSDictionary<NSString *, NSString *> * _Nonnull)extra SWIFT_METHOD_FAMILY(none);
-/// Initialize SDK (legacy, 兼容旧版本)
+/// Initialize SDK (legacy, 兼容旧版本；默认放行 [.notePro, .notePinS])
 /// \param hostName （已废弃）服务端 URL，被 customDomain 替代
 ///
 /// \param appKey （已废弃）App key
@@ -1339,6 +1348,23 @@ SWIFT_PROTOCOL("_TtP19PlaudDeviceBasicSDK24PlaudDeviceAgentProtocol_")
 ///
 - (void)bleRateWithLossRate:(double)lossRate rate:(NSInteger)rate instantRate:(NSInteger)instantRate;
 @end
+
+/// Officially released Plaud hardware device models available for Capture SDK configuration.
+/// Developers configure supported models via <code>PlaudDeviceAgent.shared.initSDK(..., supportedModels: ...)</code>
+/// using this enum without needing to know internal serial number prefixes.
+/// Default when unspecified: <code>[.notePro, .notePinS]</code>.
+typedef SWIFT_ENUM(NSInteger, PlaudDeviceModel, open) {
+/// Plaud Note.
+  PlaudDeviceModelNote = 0,
+/// Plaud NotePin.
+  PlaudDeviceModelNotePin = 1,
+/// Plaud NotePro.
+  PlaudDeviceModelNotePro = 2,
+/// Plaud NotePin S.
+  PlaudDeviceModelNotePinS = 3,
+/// Plaud One.
+  PlaudDeviceModelPlaudOne = 4,
+};
 
 /// 文件下载输出格式
 typedef SWIFT_ENUM(NSInteger, PlaudDownloadFormat, open) {

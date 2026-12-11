@@ -14,6 +14,7 @@ final class RecordingStore {
         static let pairedDeviceNames = "pairedDeviceNames" // [SN: name] mapping
         static let userId = "userId"
         static let autoSyncEnabled = "autoSyncEnabled"
+        static let audioExportFormat = AudioExportFormatOption.storageKey
     }
 
     // MARK: - Multi-Device Management
@@ -137,9 +138,23 @@ final class RecordingStore {
         set { UserDefaults.standard.set(newValue, forKey: "serverDomainOverride") }
     }
 
-    /// Default = test environment (cloud bind/unbind testing); switch via Settings → Environment.
+    /// Default = Production (where customer tokens are issued); switch via Settings → Server Environment.
     var activeServerDomain: String {
-        serverDomainOverride ?? Self.testServerDomain
+        serverDomainOverride ?? Self.prodServerDomain
+    }
+
+    // MARK: - Audio Export Format (applies immediately to subsequent BLE & WiFi syncs)
+
+    /// Persisted raw format value ("mp3", "wav", "opus", "pcm"). Defaults to "mp3".
+    var audioExportFormatRawValue: String {
+        get { audioExportFormat.rawValue }
+        set { audioExportFormat = AudioExportFormatOption.from(rawValue: newValue) }
+    }
+
+    /// Selected sync audio export format. Defaults to MP3; takes effect immediately without restart.
+    var audioExportFormat: AudioExportFormatOption {
+        get { AudioExportFormatOption.load(from: UserDefaults.standard, key: Keys.audioExportFormat) }
+        set { newValue.save(to: UserDefaults.standard, key: Keys.audioExportFormat) }
     }
 
     // MARK: - File List

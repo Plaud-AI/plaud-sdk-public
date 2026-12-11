@@ -99,6 +99,7 @@
     <string name="device_firmware">Device Firmware</string>
     <string name="sdk_logs">SDK Logs</string>
     <string name="user_access_token">User Access Token</string>
+    <string name="audio_export_format">Audio Export Format</string>
     <string name="server_environment">Server Environment</string>
     <string name="app_version">Version</string>
     <string name="switch_env">Switch</string>

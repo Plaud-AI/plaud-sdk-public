@@ -241,7 +241,9 @@ final class SyncManager: SyncManagerProtocol {
     // MARK: - File Operations
 
     func deleteFile(_ file: RecordingFile) {
-        if let path = file.localPath {
+        if let localURL = file.resolvedLocalURL {
+            try? FileManager.default.removeItem(at: localURL)
+        } else if let path = file.localPath {
             try? FileManager.default.removeItem(atPath: path)
         }
         RecordingStore.shared.deleteFile(id: file.id)
@@ -254,15 +256,15 @@ final class SyncManager: SyncManagerProtocol {
     }
 
     func exportAudio(_ file: RecordingFile, completion: @escaping (Result<URL, Error>) -> Void) {
-        let outputDir = RecordingStore.shared.exportDir
-        let callback = ExportCallbackHandler(completion: completion)
-        PlaudDeviceAgent.shared.exportAudio(
-            sessionId: file.sessionId,
-            outputDir: outputDir,
-            format: .wav,
-            channels: 1,
-            callback: callback
-        )
+        // Recordings are deleted from hardware after sync, so Export Audio must share the synced
+        // local file directly (works even when the hardware device is disconnected).
+        let localURL = file.resolvedLocalURL
+            ?? RecordingStore.shared.allFiles.first(where: { $0.id == file.id })?.resolvedLocalURL
+        if let localURL = localURL {
+            completion(.success(localURL))
+            return
+        }
+        completion(.failure(SyncError.fileNotSynced))
     }
 
     // MARK: - Internal Callbacks (forwarded by DeviceManager)
@@ -567,15 +569,14 @@ final class SyncManager: SyncManagerProtocol {
         }
 
         let outputDir = RecordingStore.shared.audioDir()
+        let exportOption = RecordingStore.shared.audioExportFormat
         let handler = WiFiExportHandler(syncManager: self, sessionId: next.sessionId)
         wifiExportCallback = handler // Keep strong reference to prevent ARC deallocation
-        AppLog.log("[SyncManager] WiFi exportAudio: sessionId=\(next.sessionId), dir=\(outputDir)")
+        AppLog.log("[SyncManager] WiFi exportAudio: sessionId=\(next.sessionId), format=\(exportOption.rawValue), dir=\(outputDir)")
         PlaudWiFiAgent.shared.exportAudioViaWiFi(
             sessionId: next.sessionId,
             outputDir: outputDir,
-            // MP3 like the BLE path: opus output is unplayable for some decoders and the
-            // transcription backend returns an empty result for it.
-            format: AudioExportFormat.mp3,
+            format: exportOption.sdkFormat,
             channels: 1,
             callback: handler
         )
@@ -688,11 +689,12 @@ final class SyncManager: SyncManagerProtocol {
         }
 
         let outputDir = RecordingStore.shared.audioDir()
-        AppLog.log("[SyncManager] exportAudio: sessionId=\(next.sessionId), format=mp3, dir=\(outputDir)")
+        let exportOption = RecordingStore.shared.audioExportFormat
+        AppLog.log("[SyncManager] exportAudio: sessionId=\(next.sessionId), format=\(exportOption.rawValue), dir=\(outputDir)")
         PlaudDeviceAgent.shared.exportAudio(
             sessionId: next.sessionId,
             outputDir: outputDir,
-            format: .mp3,
+            format: exportOption.sdkFormat,
             channels: 1,
             callback: self
         )
@@ -895,25 +897,16 @@ private class WiFiExportHandler: NSObject, AudioExportCallback {
     }
 }
 
-// MARK: - AudioExportCallback Adapter
+// MARK: - SDK AudioExportFormat Mapping
 
-private class ExportCallbackHandler: NSObject, AudioExportCallback {
-    private let completion: (Result<URL, Error>) -> Void
-
-    init(completion: @escaping (Result<URL, Error>) -> Void) {
-        self.completion = completion
-    }
-
-    func onProgress(_ progress: Int, message: String) {
-        // Export progress, can be used for UI display (0-100)
-    }
-
-    func onComplete(outputPath: String) {
-        completion(.success(URL(fileURLWithPath: outputPath)))
-    }
-
-    func onError(_ error: String) {
-        completion(.failure(SyncError.exportFailed(error)))
+extension AudioExportFormatOption {
+    var sdkFormat: AudioExportFormat {
+        switch self {
+        case .mp3: return .mp3
+        case .wav: return .wav
+        case .opus: return .opus
+        case .pcm: return .pcm
+        }
     }
 }
 

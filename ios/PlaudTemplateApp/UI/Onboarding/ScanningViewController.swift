@@ -301,7 +301,7 @@ final class ScanningViewController: UIViewController {
                 case .disconnected:
                     // Auto rescan after scan timeout
                     self.scheduleRescan()
-                case .failed(let message) where message == DeviceManager.bluetoothOffMessage:
+                case .failed(let message, _) where message == DeviceManager.bluetoothOffMessage:
                     // Bluetooth off is the one failure the user can fix right now, and the spinning
                     // animation hides the fact that nothing is happening (PLA2-321).
                     self.presentBluetoothOffAlert(message)
@@ -312,20 +312,16 @@ final class ScanningViewController: UIViewController {
             .store(in: &cancellables)
     }
 
-    /// Bluetooth is off: say so and hand the user the Settings app. Re-armed on dismiss so a second
-    /// scan attempt can prompt again, but never stacks two alerts.
+    /// Bluetooth is off: say where to turn it on (iOS apps can't open the system Bluetooth switch).
+    /// Re-armed on dismiss so a second scan attempt can prompt again, but never stacks two alerts.
     private func presentBluetoothOffAlert(_ message: String) {
         guard !isShowingBluetoothAlert, presentedViewController == nil else { return }
         isShowingBluetoothAlert = true
         statusLabel.text = message
-        let alert = UIAlertController(title: "Bluetooth Is Off", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { [weak self] _ in
-            self?.isShowingBluetoothAlert = false
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
-        })
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+        let alert = UIAlertController(title: "Bluetooth Is Off",
+                                      message: "Turn on Bluetooth in Control Center or Settings, then try again.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel) { [weak self] _ in
             self?.isShowingBluetoothAlert = false
             self?.navigationController?.popViewController(animated: true)
         })

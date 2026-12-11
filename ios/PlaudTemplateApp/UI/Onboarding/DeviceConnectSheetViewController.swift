@@ -233,17 +233,21 @@ final class DeviceConnectSheetViewController: UIViewController {
                 switch state {
                 case .connecting:
                     self.showConnectingState()
-                case .failed(let message):
+                case .failed(let message, let canRecover):
                     self.restoreConnectState()
                     if self.recoveryRunning {
                         // The recovery flow itself finished with a failure: show its reason.
                         self.recoveryRunning = false
                         self.presentAlert(title: "Device Recovery", message: message)
                     } else if self.awaitingConnectResult {
-                        // A user-initiated connect failed: the device may still be locked by a
-                        // previous account (lifecycle guide §3.3) — offer the brick-recovery flow.
+                        // A user-initiated connect failed: offer the brick-recovery flow only if
+                        // it looks like a lock (lifecycle guide §3.3).
                         self.awaitingConnectResult = false
-                        self.offerRecovery()
+                        if canRecover {
+                            self.offerRecovery()
+                        } else {
+                            self.presentAlert(title: "Connection Failed", message: message)
+                        }
                     }
                 default:
                     break

@@ -47,8 +47,8 @@ targets:
     info:
       path: PlaudTemplateApp/Info.plist
       properties:
-        CFBundleShortVersionString: "1.1.8"
-        CFBundleVersion: "70"
+        CFBundleShortVersionString: "1.1.9"
+        CFBundleVersion: "71"
         UILaunchScreen:
           UIColorName: "systemBackground"
         UserAccessToken: $(USER_ACCESS_TOKEN)

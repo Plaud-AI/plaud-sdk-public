@@ -138,14 +138,14 @@ class DeviceConnectBottomSheet : BottomSheetDialogFragment() {
                                     // Recovery itself failed: show its reason once.
                                     recoveryRunning -> {
                                         recoveryRunning = false
-                                        showRecoveryResult(state.message)
+                                        showAlert("Device Recovery", state.message)
                                     }
-                                    // A user-initiated connect failed: the device may still be
-                                    // locked by a previous account (lifecycle guide §3.3) —
-                                    // offer the brick-recovery flow.
+                                    // A user-initiated connect failed: offer the brick-recovery
+                                    // flow only if it looks like a lock (lifecycle guide §3.3).
                                     awaitingConnectResult -> {
                                         awaitingConnectResult = false
-                                        offerRecovery()
+                                        if (state.canRecover) offerRecovery()
+                                        else showAlert("Connection Failed", state.message)
                                     }
                                 }
                             }
@@ -215,9 +215,9 @@ class DeviceConnectBottomSheet : BottomSheetDialogFragment() {
             .show()
     }
 
-    private fun showRecoveryResult(message: String) {
+    private fun showAlert(title: String, message: String) {
         androidx.appcompat.app.AlertDialog.Builder(requireContext())
-            .setTitle("Device Recovery")
+            .setTitle(title)
             .setMessage(message)
             .setPositiveButton(android.R.string.ok, null)
             .show()

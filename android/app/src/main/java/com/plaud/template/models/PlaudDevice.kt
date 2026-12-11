@@ -1,5 +1,7 @@
 package com.plaud.template.models
 
+import sdk.PlaudDeviceModel
+
 data class PlaudDevice(
     val serialNumber: String,
     val name: String,
@@ -17,15 +19,12 @@ data class PlaudDevice(
 }
 
 /**
- * Display name for the UI: the SDK's BLE name when present, otherwise a model name derived from
- * the SN prefix. SDK 1.0.9 can report an empty name, which left the device card title blank.
+ * Display name for the UI: the SDK's BLE name when present, otherwise the model name from
+ * [PlaudDeviceModel]. SDK 1.0.9 can report an empty name, which left the device card title blank.
  */
 val PlaudDevice.displayName: String
     get() = when {
         name.isNotEmpty() -> name
-        serialNumber.startsWith("881") -> "Plaud NotePro"
-        serialNumber.startsWith("882") -> "Plaud NotePin S"
-        serialNumber.startsWith("883") -> "Plaud NotePin"
-        serialNumber.isNotEmpty() -> serialNumber
-        else -> "Plaud Device"
+        else -> PlaudDeviceModel.fromSerialNumber(serialNumber)?.displayName
+            ?: serialNumber.ifEmpty { "Plaud Device" }
     }

@@ -12,6 +12,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.plaud.template.PlaudTemplateApp
 import com.plaud.template.R
+import com.plaud.template.common.AudioExportFormatOption
 import com.plaud.template.databinding.FragmentSettingsBinding
 import com.plaud.template.storage.RecordingStore
 import com.plaud.template.ui.onboarding.WelcomeActivity
@@ -62,6 +63,10 @@ class SettingsFragment : Fragment() {
         // API Key (transcription): replacement applies immediately (read per-request)
         renderApiKeyCard()
         binding.replaceApiKeyButton.setOnClickListener { showReplaceApiKeyDialog() }
+
+        // Audio Export Format: applies immediately to subsequent BLE & WiFi syncs
+        renderExportFormatCard()
+        binding.switchExportFormatButton.setOnClickListener { showExportFormatDialog() }
 
         // App version (read-only) so QA can report the exact build in bug reports
         binding.appVersionLabel.text =
@@ -130,13 +135,22 @@ class SettingsFragment : Fragment() {
 
     // MARK: - User Access Token (account switch / renewal)
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden) renderTokenCard() // the token may have expired since the tab was last shown
+    }
+
     private fun renderTokenCard() {
         val info = com.plaud.template.common.JwtUtils.parse(RecordingStore.activeUserAccessToken)
+        val expired = info != null && info.expSeconds > 0 && info.expSeconds * 1000 <= System.currentTimeMillis()
         binding.tokenInfoLabel.text = if (info == null) "Invalid token" else {
             val exp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(info.expSeconds * 1000))
-            "${info.userId} · expires $exp"
+            "${info.userId} · ${if (expired) "expired" else "expires"} $exp"
         }
+        binding.tokenInfoLabel.setTextColor(
+            resources.getColor(if (expired) R.color.red else R.color.text_secondary, null)
+        )
     }
 
     /**
@@ -229,6 +243,29 @@ class SettingsFragment : Fragment() {
                 if (newKey.isBlank()) return@setPositiveButton
                 RecordingStore.apiKeyOverride = newKey
                 renderApiKeyCard()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    // MARK: - Audio Export Format (applies immediately to future BLE & WiFi syncs)
+
+    private fun renderExportFormatCard() {
+        binding.exportFormatInfoLabel.text = RecordingStore.audioExportFormat.cardSummary
+    }
+
+    private fun showExportFormatDialog() {
+        val options = AudioExportFormatOption.values()
+        val labels = options.map { it.pickerLabel }.toTypedArray()
+        val currentIndex = options.indexOf(RecordingStore.audioExportFormat).coerceAtLeast(0)
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.audio_export_format)
+            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
+                dialog.dismiss()
+                val selected = options[which]
+                if (selected == RecordingStore.audioExportFormat) return@setSingleChoiceItems
+                RecordingStore.audioExportFormat = selected
+                renderExportFormatCard()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()

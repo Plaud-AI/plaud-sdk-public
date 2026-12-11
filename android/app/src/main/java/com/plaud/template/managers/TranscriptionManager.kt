@@ -2,6 +2,7 @@ package com.plaud.template.managers
 
 import com.plaud.template.BuildConfig
 import com.plaud.template.common.AppLog
+import com.plaud.template.common.AudioExportFormatOption
 import com.plaud.template.storage.RecordingStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,16 +94,13 @@ class TranscriptionManager private constructor() {
             emit(gen, TranscriptionState.Failed("Audio file not found: $audioPath"))
             return
         }
-        if (RecordingStore.activeClientId.isBlank() || RecordingStore.activeApiKey.isBlank()) {
-            emit(gen, TranscriptionState.Failed("Client ID or API key not configured (local.properties / Settings → API Key)"))
+        // Fail fast for formats rejected by the cloud transcription API (WAV / PCM).
+        AudioExportFormatOption.unsupportedTranscriptionMessage(file.extension)?.let { msg ->
+            emit(gen, TranscriptionState.Failed(msg))
             return
         }
-        // The upload API rejects wav (FILE_TYPE_INVALID). New syncs export OPUS; older local
-        // files synced as .wav must be deleted and re-synced before they can be transcribed.
-        if (file.extension.equals("wav", ignoreCase = true)) {
-            emit(gen, TranscriptionState.Failed(
-                "WAV is not supported by the transcription service. Delete this recording locally and sync it again (new syncs use MP3)."
-            ))
+        if (RecordingStore.activeClientId.isBlank() || RecordingStore.activeApiKey.isBlank()) {
+            emit(gen, TranscriptionState.Failed("Client ID or API key not configured (local.properties / Settings → API Key)"))
             return
         }
         emit(gen, TranscriptionState.Uploading(0f))

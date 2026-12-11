@@ -21,8 +21,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import com.plaud.template.PlaudTemplateApp
 import com.plaud.template.R
+import com.plaud.template.common.AudioExportFormatOption
 import com.plaud.template.databinding.ActivityFileDetailBinding
 import com.plaud.template.models.RecordingFile
+import com.plaud.template.storage.RecordingStore
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -145,8 +147,8 @@ class FileDetailActivity : AppCompatActivity() {
     // MARK: - Transcription (upload \u2192 submit \u2192 poll, mirrors iOS)
 
     private fun startTranscription(file: RecordingFile) {
-        val path = file.localPath
-        if (path == null || !File(path).exists()) {
+        val localFile = RecordingStore.resolveLocalFile(file)
+        if (localFile == null) {
             AlertDialog.Builder(this)
                 .setTitle(getString(R.string.generate_ai_insights))
                 .setMessage("Local audio file not found. Sync the recording first.")
@@ -156,7 +158,7 @@ class FileDetailActivity : AppCompatActivity() {
         }
         binding.generateButton.isEnabled = false
         observeTranscription(file)
-        com.plaud.template.managers.TranscriptionManager.shared.transcribe(path)
+        com.plaud.template.managers.TranscriptionManager.shared.transcribe(localFile.absolutePath)
     }
 
     private var transcriptionObserved = false
@@ -296,21 +298,26 @@ class FileDetailActivity : AppCompatActivity() {
     }
 
     private fun bindAudioPlayer(file: RecordingFile) {
-        val path = file.localPath
-        val exists = path != null && File(path).exists()
-        if (!exists) {
+        val localFile = RecordingStore.resolveLocalFile(file)
+        if (localFile == null) {
             binding.audioPlayer.visibility = View.GONE
             releasePlayer()
             return
         }
+        val path = localFile.absolutePath
         binding.audioPlayer.visibility = View.VISIBLE
+
+        if (!AudioExportFormatOption.isBuiltInPlaybackSupported(path)) {
+            releasePlayer()
+            showUnsupportedPlaybackMessage(AudioExportFormatOption.unsupportedPlaybackMessage(path))
+            return
+        }
+
+        binding.playerControlsGroup.visibility = View.VISIBLE
+        binding.playbackUnsupportedLabel.visibility = View.GONE
+
         // Avoid re-preparing the same file on every onResume
         if (preparedPath == path && exoPlayer != null) return
-
-        // Self-heal legacy files exported with the SDK's corrupt OpusTags header
-        if (path!!.endsWith(".opus", ignoreCase = true)) {
-            com.plaud.template.common.OpusRepair.repairIfNeeded(path)
-        }
 
         releasePlayer()
         val player = androidx.media3.exoplayer.ExoPlayer.Builder(this).build()
@@ -335,14 +342,21 @@ class FileDetailActivity : AppCompatActivity() {
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 com.plaud.template.common.AppLog.w("FileDetail", "ExoPlayer error: ${error.errorCodeName}")
-                binding.audioPlayer.visibility = View.GONE
                 releasePlayer()
+                showUnsupportedPlaybackMessage(AudioExportFormatOption.unsupportedPlaybackMessage(path))
             }
         })
-        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(File(path!!))))
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(localFile)))
         player.prepare()
         binding.currentTimeLabel.text = formatClock(0)
         binding.progressSlider.progress = 0
+    }
+
+    private fun showUnsupportedPlaybackMessage(message: String) {
+        binding.audioPlayer.visibility = View.VISIBLE
+        binding.playerControlsGroup.visibility = View.GONE
+        binding.playbackUnsupportedLabel.text = message
+        binding.playbackUnsupportedLabel.visibility = View.VISIBLE
     }
 
     private fun togglePlayPause() {
@@ -475,8 +489,9 @@ class FileDetailActivity : AppCompatActivity() {
                         "$packageName.fileprovider",
                         outputFile
                     )
+                    val mimeType = AudioExportFormatOption.mimeTypeForPathOrExtension(outputFile.name)
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "audio/*"
+                        type = mimeType
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }

@@ -1,4 +1,5 @@
 import Foundation
+import PlaudDeviceBasicSDK
 
 /// Connected device state
 struct PlaudDevice {
@@ -19,30 +20,21 @@ struct PlaudDevice {
         return Float(storageUsed) / Float(storageTotal)
     }
 
-    /// Display name for the UI: the SDK's BLE name when present, otherwise a model name derived
-    /// from the SN prefix. SDK 1.0.9 can report an empty name, which left the device card showing
+    /// Display name for the UI: the SDK's BLE name when present, otherwise the model name from
+    /// PlaudDeviceModel. SDK 1.0.9 can report an empty name, which left the device card showing
     /// only the "Connected" status with a blank title.
     var displayName: String {
-        if !name.isEmpty { return name }
-        switch String(serialNumber.prefix(3)) {
-        case "881": return "Plaud NotePro"
-        case "882": return "Plaud NotePin S"
-        case "883": return "Plaud NotePin"
-        default: return serialNumber.isEmpty ? "Plaud Device" : serialNumber
-        }
+        DeviceDisplayHelper.resolveDeviceDisplayName(
+            name: name,
+            serialNumber: serialNumber,
+            modelDisplayName: PlaudDeviceModel.from(serialNumber: serialNumber)?.displayName
+        )
     }
 
-    /// Device type (determined by SN prefix).
-    /// Must match the SDK's internal resolveDeviceType — the cloud device registry is keyed
-    /// by (type, sn), and sn-sign registers with the SDK's mapping (882 = NotePin S = "notepins").
+    /// Cloud API device type derived from PlaudDeviceModel.
+    /// Must match the SDK's internal mapping — the cloud device registry is keyed by (type, sn).
     var deviceType: String {
-        let prefix = String(serialNumber.prefix(3))
-        switch prefix {
-        case "881": return "notepro"
-        case "882": return "notepins"
-        case "883": return "notepin"
-        default: return "note"
-        }
+        PairedDeviceInfo.deviceType(for: serialNumber)
     }
 }
 
@@ -50,28 +42,31 @@ struct PlaudDevice {
 struct PairedDeviceInfo {
     let serialNumber: String
     let name: String
-    let type: String  // notepro/notepin/notepins
+    let type: String  // notepro / notepins / notepin / note / plaudone
 
     /// Display name for the paired-device list; same empty-name fallback as PlaudDevice.
     var displayName: String {
-        if !name.isEmpty { return name }
-        switch String(serialNumber.prefix(3)) {
-        case "881": return "Plaud NotePro"
-        case "882": return "Plaud NotePin S"
-        case "883": return "Plaud NotePin"
-        default: return serialNumber.isEmpty ? "Plaud Device" : serialNumber
-        }
+        DeviceDisplayHelper.resolveDeviceDisplayName(
+            name: name,
+            serialNumber: serialNumber,
+            modelDisplayName: PlaudDeviceModel.from(serialNumber: serialNumber)?.displayName
+        )
     }
 
-    /// Device type (determined by SN prefix).
+    /// Cloud API device type derived from the SDK's PlaudDeviceModel.
     /// Must match the SDK's internal resolveDeviceType (see PlaudDevice.deviceType above).
     static func deviceType(for sn: String) -> String {
-        let prefix = String(sn.prefix(3))
-        switch prefix {
-        case "881": return "notepro"
-        case "882": return "notepins"
-        case "883": return "notepin"
-        default: return "note"
+        deviceType(for: PlaudDeviceModel.from(serialNumber: sn))
+    }
+
+    static func deviceType(for model: PlaudDeviceModel?) -> String {
+        switch model {
+        case .notePro: return "notepro"
+        case .notePinS: return "notepins"
+        case .notePin: return "notepin"
+        case .plaudOne: return "plaudone"
+        case .note, .none: return "note"
+        @unknown default: return "note"
         }
     }
 }

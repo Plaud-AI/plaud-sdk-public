@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreBluetooth
 import UIKit
 import PlaudDeviceBasicSDK
 import PlaudBleSDK
@@ -109,6 +110,15 @@ final class DeviceManager: NSObject, DeviceManagerProtocol {
     /// link, rejects the handshake, and silently drops — which used to read as connected→
     /// disconnected and never produced a Failed, so the recovery offer was unreachable.
     private var awaitingHandshakeSN: String?
+    /// Connect-stage reports for the in-flight connect. No stage at all (the SDK's sn-sign / gen-key
+    /// failed before BLE), or a missing/invalid pre-handshake credential, means the server side
+    /// (token / environment) failed — not a lock.
+    private var sawConnectStage = false
+    private var credentialRejected = false
+    private static let credentialErrors: Set<String> = [
+        "sn_signature_empty", "sn_signature_invalid",
+        "user_rsa_public_key_empty", "user_rsa_public_key_invalid", "bind_token_empty",
+    ]
 
     /// Device recovery (lifecycle guide §3.3) in flight. While set, connect/bind/pen-state
     /// callbacks are rerouted to the recovery continuation instead of the normal
@@ -125,8 +135,9 @@ final class DeviceManager: NSObject, DeviceManagerProtocol {
     private var recoveryRescanSN: String?
     private var recoveryRescanHook: ((BleDevice) -> Void)?
     private let recoveryQueue = DispatchQueue(label: "com.plaud.template.device-recovery")
-    /// Phone Bluetooth power state, relayed by the SDK's bleState(powered:) callback.
+    /// Phone Bluetooth power state, from our own CBCentralManager (the SDK doesn't relay it).
     private(set) var isBluetoothPowered = true
+    private var bluetoothMonitor: CBCentralManager?
 
     /// Failure text used when a scan is refused because the phone's Bluetooth is off.
     static let bluetoothOffMessage = "Bluetooth is off. Turn it on to find your device."
@@ -162,10 +173,23 @@ final class DeviceManager: NSObject, DeviceManagerProtocol {
 
     func configure(userId: String) {
         RecordingStore.shared.userId = userId
+        // Model whitelist:
+        // - Omit `supportedModels` to keep the SDK default (`PlaudDeviceAgent.defaultSupportedModels`,
+        //   which allows Plaud NotePro and Plaud NotePin S).
+        // - Pass `supportedModels` to override (replace, not append to) the default set.
+        //   Examples:
+        //     supportedModels: [.notePro]                    // NotePro only (excludes NotePin S)
+        //     supportedModels: [.notePro, .notePinS, .note]  // Add Plaud Note alongside defaults
         PlaudDeviceAgent.shared.initSDK(
             userAccessToken: userAccessToken,
-            customDomain: customDomain
+            customDomain: customDomain,
+            supportedModels: [.notePro, .notePinS]
         )
+        // Created with the SDK so the Bluetooth permission prompt timing is unchanged.
+        if bluetoothMonitor == nil {
+            bluetoothMonitor = CBCentralManager(delegate: self, queue: nil,
+                                                options: [CBCentralManagerOptionShowPowerAlertKey: false])
+        }
         PlaudLogUploadManager.shared.setAutoUploadEnabled(false)
         // Raise SDK log retention to 25 files x 20MB = 500MB total (default 10 x 10MB = 100MB)
         // so multi-round stress-test logs are not evicted before export.
@@ -213,6 +237,8 @@ final class DeviceManager: NSObject, DeviceManagerProtocol {
     func connect(_ device: ScannedDevice, userId: String) {
         guard let bleDevice = cachedBleDevices[device.serialNumber] else { return }
         awaitingHandshakeSN = device.serialNumber
+        sawConnectStage = false
+        credentialRejected = false
         isAutoReconnectAttempt = false
         connectionStateSubject.send(.connecting(device))
         PlaudDeviceAgent.shared.connectBleDevice(bleDevice: bleDevice, deviceToken: userId)
@@ -487,6 +513,8 @@ final class DeviceManager: NSObject, DeviceManagerProtocol {
     /// reveals which layer refused (RSA pre-handshake vs the userToken handshake).
     @objc func bleConnectStage(sn: String?, stage: String, detail: String?) {
         AppLog.log("[DeviceManager] bleConnectStage sn=\(sn ?? "-") stage=\(stage) detail=\(detail ?? "-")")
+        sawConnectStage = true
+        if let detail, Self.credentialErrors.contains(detail) { credentialRejected = true }
     }
 
     // MARK: - iBeacon Wake-up (SDK v1.0.15)
@@ -598,28 +626,18 @@ extension DeviceManager: PlaudDeviceAgentProtocol {
 
     // MARK: Scan & Connect
 
-    /// Template app scope: NotePro (881) and NotePin S (882) only.
-    static func isSupportedDevice(sn: String) -> Bool {
-        sn.hasPrefix("881") || sn.hasPrefix("882")
-    }
-
     /// Pick-list label for a scan hit. BLE local names sometimes arrive with control bytes or broken
     /// UTF-8, which rendered as garbage in the device list (PLA2-325): drop those and fall back to
-    /// the model name from the SN prefix, like the connected-device card does.
+    /// the SDK model display name, like the connected-device card does.
     static func scanDisplayName(rawName: String, sn: String) -> String {
-        let cleaned = String(rawName.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint
-            && !CharacterSet.controlCharacters.contains($0) && $0 != "\u{FFFD}" })
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleaned.isEmpty { return cleaned }
-        if sn.hasPrefix("881") { return "Plaud NotePro" }
-        if sn.hasPrefix("882") { return "Plaud NotePin S" }
-        return "Plaud Device"
+        DeviceDisplayHelper.resolveScanDisplayName(
+            rawName: rawName,
+            modelDisplayName: PlaudDeviceModel.from(serialNumber: sn)?.displayName
+        )
     }
 
     func bleScanResult(bleDevices: [BleDevice]) {
-        // Filter out unsupported project codes (880 NotePin / 888 Note / ...) at the single
-        // entry point — the pick list and auto-reconnect both consume this result.
-        let bleDevices = bleDevices.filter { Self.isSupportedDevice(sn: $0.serialNumber) }
+        // PlaudDeviceAgent enforces the configured supportedModels whitelist during scan and connect.
         cachedBleDevices = Dictionary(uniqueKeysWithValues: bleDevices.map { ($0.serialNumber, $0) })
         // NOTE: deliberately NOT filtering out already-paired devices. A paired device that is
         // currently connected does not advertise, so it cannot show up here anyway; one that is
@@ -660,14 +678,15 @@ extension DeviceManager: PlaudDeviceAgentProtocol {
             // Auto-reconnect is also handshake-gated: a rejection surfaces the recovery offer on
             // Home instead of looping silently (the user asked for launch-path recovery too).
             awaitingHandshakeSN = match.serialNumber
+            sawConnectStage = false
+            credentialRejected = false
             isAutoReconnectAttempt = true
             connectionStateSubject.send(.connecting(scanned))
             PlaudDeviceAgent.shared.connectBleDevice(bleDevice: match, deviceToken: userId)
         }
     }
 
-    /// SDK relays CoreBluetooth's power state here. Defaults to true so we never block a scan
-    /// before the first callback lands; only an explicit powered=false refuses (PLA2-321).
+    /// Defaults to true so a scan is never blocked before the first update (PLA2-321).
     func bleState(powered: Bool) {
         isBluetoothPowered = powered
         AppLog.log("[DeviceManager] Bluetooth powered: \(powered)")
@@ -727,14 +746,7 @@ extension DeviceManager: PlaudDeviceAgentProtocol {
                 isAutoReconnectAttempt = false
                 stopAutoReconnect()
                 AppLog.log("[DeviceManager] handshake rejected for sn=\(sn) (dropped before completion, auto=\(wasAuto))")
-                let display = cachedBleDevices[sn].map { Self.scanDisplayName(rawName: $0.name, sn: sn) } ?? sn
-                let device = ScannedDevice(name: display, serialNumber: sn, rssi: cachedBleDevices[sn]?.rssi ?? 0)
-                DispatchQueue.main.async { [weak self] in
-                    self?.connectionStateSubject.send(.failed(
-                        "The device refused the connection — it may still be locked by another account."))
-                    // No sheet is watching during auto-reconnect — offer recovery on Home instead.
-                    if wasAuto { self?.recoveryOfferSubject.send(device) }
-                }
+                reportHandshakeRejection(sn: sn, wasAuto: wasAuto)
                 return
             }
             let wasUserDisconnect = isUserDisconnect
@@ -763,13 +775,7 @@ extension DeviceManager: PlaudDeviceAgentProtocol {
                 isAutoReconnectAttempt = false
                 stopAutoReconnect()
                 AppLog.log("[DeviceManager] handshake rejected for sn=\(sn) (connect failed code=\(state), auto=\(wasAuto))")
-                let display = cachedBleDevices[sn].map { Self.scanDisplayName(rawName: $0.name, sn: sn) } ?? sn
-                let device = ScannedDevice(name: display, serialNumber: sn, rssi: cachedBleDevices[sn]?.rssi ?? 0)
-                DispatchQueue.main.async { [weak self] in
-                    self?.connectionStateSubject.send(.failed(
-                        "The device refused the connection — it may still be locked by another account."))
-                    if wasAuto { self?.recoveryOfferSubject.send(device) }
-                }
+                reportHandshakeRejection(sn: sn, wasAuto: wasAuto)
                 return
             }
             DispatchQueue.main.async { [weak self] in
@@ -777,6 +783,25 @@ extension DeviceManager: PlaudDeviceAgentProtocol {
             }
         default:
             break
+        }
+    }
+
+    /// Offer recovery only when the rejection looks like a lock; a server-side credential failure is
+    /// reported as-is. Auto-reconnect has no sheet watching, so Home gets the offer / alert instead.
+    private func reportHandshakeRejection(sn: String, wasAuto: Bool) {
+        // The SDK can still reach the BLE stages on a cached sn-signature after the server rejected
+        // an expired token; recovery needs a valid token anyway, so treat that as a credential failure.
+        let tokenExpired = JwtUtils.parse(userAccessToken).map { $0.expSeconds > 0 && $0.expSeconds <= Date().timeIntervalSince1970 } ?? false
+        let lockSuspected = sawConnectStage && !credentialRejected && !tokenExpired
+        let message = lockSuspected
+            ? "The device refused the connection — it may still be locked by another account."
+            : "Server verification failed. Check your token and Server Environment in Settings."
+        let display = cachedBleDevices[sn].map { Self.scanDisplayName(rawName: $0.name, sn: sn) } ?? sn
+        let device = ScannedDevice(name: display, serialNumber: sn, rssi: cachedBleDevices[sn]?.rssi ?? 0)
+        DispatchQueue.main.async { [weak self] in
+            self?.connectionStateSubject.send(.failed(message, canRecover: lockSuspected))
+            guard wasAuto else { return }
+            if lockSuspected { self?.recoveryOfferSubject.send(device) } else { self?.cloudAlertSubject.send(message) }
         }
     }
 
@@ -1063,3 +1088,15 @@ extension DeviceManager: PlaudDeviceAgentProtocol {
     }
 }
 
+// MARK: - CBCentralManagerDelegate
+
+extension DeviceManager: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        // Ignore transient states (.unknown / .resetting).
+        switch central.state {
+        case .poweredOn: bleState(powered: true)
+        case .poweredOff: bleState(powered: false)
+        default: break
+        }
+    }
+}

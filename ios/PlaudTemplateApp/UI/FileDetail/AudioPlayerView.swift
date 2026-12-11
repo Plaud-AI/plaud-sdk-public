@@ -68,6 +68,23 @@ final class AudioPlayerView: UIView, AVAudioPlayerDelegate {
         return btn
     }()
 
+    private let controlsContainer: UIView = {
+        let v = UIView()
+        v.translatesAutoresizingMaskIntoConstraints = false
+        return v
+    }()
+
+    private let unsupportedLabel: UILabel = {
+        let l = UILabel()
+        l.font = .systemFont(ofSize: 13)
+        l.textColor = UIColor(hex: "#757575")
+        l.textAlignment = .center
+        l.numberOfLines = 0
+        l.isHidden = true
+        l.translatesAutoresizingMaskIntoConstraints = false
+        return l
+    }()
+
     private var isPaused = true
 
     override init(frame: CGRect) {
@@ -98,7 +115,12 @@ final class AudioPlayerView: UIView, AVAudioPlayerDelegate {
         controlStack.alignment = .center
         controlStack.translatesAutoresizingMaskIntoConstraints = false
 
-        [currentTimeLabel, totalTimeLabel, progressSlider, controlStack].forEach { addSubview($0) }
+        [currentTimeLabel, totalTimeLabel, progressSlider, controlStack].forEach { controlsContainer.addSubview($0) }
+
+        let rootStack = UIStackView(arrangedSubviews: [controlsContainer, unsupportedLabel])
+        rootStack.axis = .vertical
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rootStack)
 
         rewindButton.addTarget(self, action: #selector(rewindTapped), for: .touchUpInside)
         playPauseButton.addTarget(self, action: #selector(playPauseTapped), for: .touchUpInside)
@@ -111,18 +133,23 @@ final class AudioPlayerView: UIView, AVAudioPlayerDelegate {
             blur.leadingAnchor.constraint(equalTo: leadingAnchor),
             blur.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            currentTimeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            currentTimeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            totalTimeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            totalTimeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+
+            currentTimeLabel.topAnchor.constraint(equalTo: controlsContainer.topAnchor),
+            currentTimeLabel.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor),
+            totalTimeLabel.topAnchor.constraint(equalTo: controlsContainer.topAnchor),
+            totalTimeLabel.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor),
 
             progressSlider.topAnchor.constraint(equalTo: currentTimeLabel.bottomAnchor, constant: 12),
-            progressSlider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            progressSlider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            progressSlider.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor),
+            progressSlider.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor),
 
             controlStack.topAnchor.constraint(equalTo: progressSlider.bottomAnchor, constant: 16),
-            controlStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            controlStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            controlStack.centerXAnchor.constraint(equalTo: controlsContainer.centerXAnchor),
+            controlStack.bottomAnchor.constraint(equalTo: controlsContainer.bottomAnchor),
 
             playPauseButton.widthAnchor.constraint(equalToConstant: 56),
             playPauseButton.heightAnchor.constraint(equalToConstant: 40),
@@ -135,15 +162,41 @@ final class AudioPlayerView: UIView, AVAudioPlayerDelegate {
 
     // MARK: - Configuration
 
-    /// Configure with a playable audio path (wav/mp3) and duration
+    /// Configure with a local audio path; plays `.mp3`/`.wav` or shows a clear unsupported message.
     func configure(audioPath: String, duration: TimeInterval) {
+        stopUpdating()
+        player?.stop()
+        player = nil
+        isPaused = true
+        updatePlayPauseIcon()
+        currentTimeLabel.text = formatTime(0)
+        progressSlider.value = 0
         totalTimeLabel.text = formatTime(duration)
+
         guard FileManager.default.fileExists(atPath: audioPath) else {
             print("[AudioPlayer] File not found: \(audioPath)")
+            showUnsupportedMessage("Audio file not found.")
             return
         }
+
+        guard AudioExportFormatOption.isBuiltInPlaybackSupported(forPathOrExtension: audioPath) else {
+            showUnsupportedMessage(AudioExportFormatOption.unsupportedPlaybackMessage(forPathOrExtension: audioPath))
+            return
+        }
+
         let url = URL(fileURLWithPath: audioPath)
         loadPlayer(url: url)
+    }
+
+    private func showPlayableState() {
+        controlsContainer.isHidden = false
+        unsupportedLabel.isHidden = true
+    }
+
+    private func showUnsupportedMessage(_ message: String) {
+        controlsContainer.isHidden = true
+        unsupportedLabel.text = message
+        unsupportedLabel.isHidden = false
     }
 
     private func loadPlayer(url: URL) {
@@ -156,9 +209,12 @@ final class AudioPlayerView: UIView, AVAudioPlayerDelegate {
             if let d = player?.duration, d > 0 {
                 totalTimeLabel.text = formatTime(d)
             }
+            showPlayableState()
             print("[AudioPlayer] Load success: duration=\(player?.duration ?? 0)")
         } catch {
             print("[AudioPlayer] Load failed: \(error.localizedDescription)")
+            player = nil
+            showUnsupportedMessage(AudioExportFormatOption.unsupportedPlaybackMessage(forPathOrExtension: url.path))
         }
     }
 

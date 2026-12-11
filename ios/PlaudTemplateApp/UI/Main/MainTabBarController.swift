@@ -33,11 +33,11 @@ final class MainTabBarController: UITabBarController {
             }
             .store(in: &cancellables)
 
-        // Cloud binding alerts (e.g. device bound to another account)
+        // Connection alerts (e.g. device bound to another account, server rejected the token)
         DeviceManager.shared.cloudAlertPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] message in
-                let alert = UIAlertController(title: "Device Binding", message: message, preferredStyle: .alert)
+                let alert = UIAlertController(title: "Device Connection", message: message, preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                 self?.present(alert, animated: true)
             }

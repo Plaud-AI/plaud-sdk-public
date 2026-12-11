@@ -107,6 +107,22 @@ final class SettingsViewController: UIViewController {
         return btn
     }()
 
+    // Card 4c: Audio Export Format (applies immediately to future BLE & WiFi syncs)
+    private let exportFormatCard = UIView()
+    private let exportFormatInfoLabel = UILabel()
+    private lazy var exportFormatSwitchButton: UIButton = {
+        let btn = UIButton(type: .custom)
+        btn.setTitle("Switch", for: .normal)
+        btn.setTitleColor(.white, for: .normal)
+        btn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        btn.backgroundColor = .black
+        btn.layer.cornerRadius = 12
+        btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.addTarget(self, action: #selector(switchExportFormatTapped), for: .touchUpInside)
+        return btn
+    }()
+
     // Card 5: Server Environment (production / test domain switch, restart to apply)
     private let envCard = UIView()
     private let envInfoLabel = UILabel()
@@ -150,6 +166,11 @@ final class SettingsViewController: UIViewController {
         setupBindings()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        renderTokenInfo() // the token may have expired since the tab was last shown
+    }
+
     // MARK: - Layout
 
     private func setupLayout() {
@@ -165,10 +186,11 @@ final class SettingsViewController: UIViewController {
         setupLogsCard()
         setupTokenCard()
         setupApiKeyCard()
+        setupExportFormatCard()
         setupEnvCard()
         setupVersionCard()
 
-        [titleLabel, firmwareCard, logsCard, tokenCard, apiKeyCard, envCard, versionCard, signOutButton].forEach { contentView.addSubview($0) }
+        [titleLabel, firmwareCard, logsCard, tokenCard, apiKeyCard, exportFormatCard, envCard, versionCard, signOutButton].forEach { contentView.addSubview($0) }
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -201,7 +223,11 @@ final class SettingsViewController: UIViewController {
             apiKeyCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
             apiKeyCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
 
-            envCard.topAnchor.constraint(equalTo: apiKeyCard.bottomAnchor, constant: 16),
+            exportFormatCard.topAnchor.constraint(equalTo: apiKeyCard.bottomAnchor, constant: 16),
+            exportFormatCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
+            exportFormatCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
+
+            envCard.topAnchor.constraint(equalTo: exportFormatCard.bottomAnchor, constant: 16),
             envCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
             envCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
 
@@ -392,12 +418,15 @@ final class SettingsViewController: UIViewController {
     private func renderTokenInfo() {
         guard let info = JwtUtils.parse(DeviceManager.shared.userAccessToken) else {
             tokenInfoLabel.text = "Invalid token"
+            tokenInfoLabel.textColor = UIColor(hex: "#7A7A7A")
             return
         }
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd HH:mm"
-        let exp = fmt.string(from: Date(timeIntervalSince1970: info.expSeconds))
-        tokenInfoLabel.text = "\(info.userId) · expires \(exp)"
+        let expiry = Date(timeIntervalSince1970: info.expSeconds)
+        let expired = info.expSeconds > 0 && expiry <= Date()
+        tokenInfoLabel.text = "\(info.userId) · \(expired ? "expired" : "expires") \(fmt.string(from: expiry))"
+        tokenInfoLabel.textColor = UIColor(hex: expired ? "#FF503F" : "#7A7A7A")
     }
 
     /// Paste-in a new userAccessToken. Same user (JWT sub unchanged) → applied LIVE via
@@ -554,6 +583,68 @@ final class SettingsViewController: UIViewController {
             versionValueLabel.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
             versionValueLabel.trailingAnchor.constraint(equalTo: versionCard.trailingAnchor, constant: -16),
         ])
+    }
+
+    // MARK: - Audio Export Format (applies immediately to future BLE & WiFi syncs)
+
+    private func setupExportFormatCard() {
+        exportFormatCard.backgroundColor = .white
+        exportFormatCard.layer.cornerRadius = 12
+        exportFormatCard.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLbl = UILabel()
+        titleLbl.text = "Audio Export Format"
+        titleLbl.font = .systemFont(ofSize: 14)
+        titleLbl.textColor = .black
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+
+        exportFormatInfoLabel.font = .systemFont(ofSize: 13)
+        exportFormatInfoLabel.textColor = UIColor(hex: "#7A7A7A")
+        exportFormatInfoLabel.numberOfLines = 0
+        exportFormatInfoLabel.translatesAutoresizingMaskIntoConstraints = false
+        renderExportFormatInfo()
+
+        [titleLbl, exportFormatInfoLabel, exportFormatSwitchButton].forEach { exportFormatCard.addSubview($0) }
+
+        NSLayoutConstraint.activate([
+            titleLbl.topAnchor.constraint(equalTo: exportFormatCard.topAnchor, constant: 16),
+            titleLbl.leadingAnchor.constraint(equalTo: exportFormatCard.leadingAnchor, constant: 16),
+
+            exportFormatInfoLabel.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 2),
+            exportFormatInfoLabel.leadingAnchor.constraint(equalTo: exportFormatCard.leadingAnchor, constant: 16),
+            exportFormatInfoLabel.trailingAnchor.constraint(lessThanOrEqualTo: exportFormatSwitchButton.leadingAnchor, constant: -8),
+            exportFormatInfoLabel.bottomAnchor.constraint(equalTo: exportFormatCard.bottomAnchor, constant: -16),
+
+            exportFormatSwitchButton.centerYAnchor.constraint(equalTo: exportFormatCard.centerYAnchor),
+            exportFormatSwitchButton.trailingAnchor.constraint(equalTo: exportFormatCard.trailingAnchor, constant: -16),
+            exportFormatSwitchButton.heightAnchor.constraint(equalToConstant: 32),
+            exportFormatSwitchButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
+        ])
+    }
+
+    private func renderExportFormatInfo() {
+        exportFormatInfoLabel.text = RecordingStore.shared.audioExportFormat.cardSummary
+    }
+
+    @objc private func switchExportFormatTapped() {
+        let sheet = UIAlertController(
+            title: "Audio Export Format",
+            message: AudioExportFormatOption.pickerMessage,
+            preferredStyle: .actionSheet
+        )
+        let current = RecordingStore.shared.audioExportFormat
+        for option in AudioExportFormatOption.allCases {
+            let mark = option == current ? " ✓" : ""
+            sheet.addAction(UIAlertAction(title: "\(option.pickerTitle)\(mark)", style: .default) { [weak self] _ in
+                guard option != current else { return }
+                RecordingStore.shared.audioExportFormat = option
+                self?.renderExportFormatInfo()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = exportFormatSwitchButton
+        sheet.popoverPresentationController?.sourceRect = exportFormatSwitchButton.bounds
+        present(sheet, animated: true)
     }
 
     // MARK: - Server Environment (production / test domain)

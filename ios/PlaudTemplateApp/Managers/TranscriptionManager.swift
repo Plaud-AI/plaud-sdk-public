@@ -54,11 +54,16 @@ final class TranscriptionManager {
         activeGeneration += 1
         let gen = activeGeneration
 
-        // 根据文件扩展名自动检测格式
-        let actualType = filetype ?? (audioPath as NSString).pathExtension.lowercased()
+        // Detect audio format from explicit override or file extension
+        let actualType = AudioExportFormatOption.normalizedExtension(from: filetype ?? audioPath)
 
         guard FileManager.default.fileExists(atPath: audioPath) else {
             emit(.failed("Audio file not found: \(audioPath)"), gen)
+            return
+        }
+
+        if let unsupportedMessage = AudioExportFormatOption.unsupportedTranscriptionMessage(forPathOrExtension: actualType) {
+            emit(.failed(unsupportedMessage), gen)
             return
         }
 

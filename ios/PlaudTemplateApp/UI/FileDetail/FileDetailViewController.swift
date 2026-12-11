@@ -92,6 +92,7 @@ final class FileDetailViewController: UIViewController {
         l.font = .systemFont(ofSize: 13)
         l.textColor = UIColor(hex: "#A3A3A3")
         l.textAlignment = .center
+        l.numberOfLines = 0
         l.translatesAutoresizingMaskIntoConstraints = false
         l.isHidden = true
         return l
@@ -245,8 +246,9 @@ final class FileDetailViewController: UIViewController {
             // Progress
             progressLabel.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
             progressLabel.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 100),
-            progressSubLabel.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
             progressSubLabel.topAnchor.constraint(equalTo: progressLabel.bottomAnchor, constant: 8),
+            progressSubLabel.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor, constant: 16),
+            progressSubLabel.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -16),
         ])
 
         tabIndicatorLeading = tabIndicator.leadingAnchor.constraint(equalTo: summaryTab.leadingAnchor)
@@ -640,19 +642,39 @@ final class FileDetailViewController: UIViewController {
         }
         sheet.addAction(UIAlertAction(title: "Delete Recording", style: .destructive) { [weak self] _ in self?.handleDelete() })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            if let barButton = navigationItem.rightBarButtonItem {
+                popover.barButtonItem = barButton
+            } else {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+        }
         present(sheet, animated: true)
     }
 
     private func handleExport() {
         syncManager.exportAudio(file) { [weak self] result in
             DispatchQueue.main.async {
+                guard let self else { return }
                 switch result {
                 case .success(let url):
-                    self?.present(UIActivityViewController(activityItems: [url], applicationActivities: nil), animated: true)
+                    let activityVC = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    if let popover = activityVC.popoverPresentationController {
+                        if let barButton = self.navigationItem.rightBarButtonItem {
+                            popover.barButtonItem = barButton
+                        } else {
+                            popover.sourceView = self.view
+                            popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+                            popover.permittedArrowDirections = []
+                        }
+                    }
+                    self.present(activityVC, animated: true)
                 case .failure(let error):
                     let alert = UIAlertController(title: "Export Failed", message: error.localizedDescription, preferredStyle: .alert)
                     alert.addAction(UIAlertAction(title: "OK", style: .default))
-                    self?.present(alert, animated: true)
+                    self.present(alert, animated: true)
                 }
             }
         }

@@ -55,12 +55,12 @@ class MainActivity : AppCompatActivity() {
         setupTabBar()
         selectTab(0)
 
-        // Cloud binding alerts (e.g. device bound to another account)
+        // Connection alerts (e.g. device bound to another account, server rejected the token)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 deviceManager.cloudAlerts.collect { message ->
                     AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Device Binding")
+                        .setTitle("Device Connection")
                         .setMessage(message)
                         .setPositiveButton(android.R.string.ok, null)
                         .show()

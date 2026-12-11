@@ -81,7 +81,7 @@ PLAUD_API_KEY = your-api-key
 >
 > **Where to get these:**
 > - `USER_ACCESS_TOKEN`: Your backend calls `POST /open/partner/users/access-token` to obtain this per-user JWT.
-> - `PLAUD_CLIENT_ID` + `PLAUD_API_KEY`: Create in the Plaud Developer Portal. ([Apply to become a partner](https://dev.plaud.ai/contact) for access to the portal.)
+> - `PLAUD_CLIENT_ID` + `PLAUD_API_KEY`: Create in the [Plaud Developer Portal](https://platform.plaud.ai/developer/portal). See the QUICKSTART guide for details.
 
 #### 2. Update Project Settings
 
@@ -138,7 +138,13 @@ Or open `android/` in Android Studio and run on a physical device.
 
 > **Note:** The SDK ships native libraries for `arm64-v8a` / `armeabi-v7a` — use a physical device, not an emulator.
 
----
+### Server Environment
+
+The app connects to **Production** (`platform-us.plaud.ai`), where your user access tokens are issued — no change needed. The **Settings → Server Environment** switch is for Plaud internal testing; a token only works on the environment that issued it. To change the default domain, edit `activeServerDomain` in `RecordingStore` (`ios/PlaudTemplateApp/Storage/RecordingStore.swift`, `android/app/src/main/java/com/plaud/template/storage/RecordingStore.kt`).
+
+> **Token lifetime:** user access tokens expire after 10 minutes unless you pass `expires_in` (up to `86400`) to `POST /open/partner/users/access-token`. Settings shows the expiry, and you can replace the token there without rebuilding.
+
+If connecting fails with **Server verification failed**, check that Settings → Server Environment shows Production and that the token hasn't expired. The app offers device recovery only when the device itself rejects a valid connection (it may still be locked by a previous account).
 
 ## Template App
 
@@ -244,9 +250,10 @@ com.plaud.template/
 <details>
 <summary><strong>File Sync</strong></summary>
 
-- On connect: `getFileList()` → `exportAudio(format: .mp3)` → `deleteFile()`
-- MP3 format: playable by AVAudioPlayer + accepted by transcription API upload
-- Files belong to the phone after sync; device files are always unsynced
+- On connect: `getFileList()` → `exportAudio(format:)` (or `exportAudioViaWiFi(format:)` during WiFi Fast Transfer) → `deleteFile()`
+- Configurable in **Settings → Audio Export Format** (`MP3` default, plus `WAV`, `OPUS`, `PCM`, matching SDK `AudioExportFormat`); takes effect immediately for subsequent BLE and WiFi syncs
+- **MP3** (recommended): playable in the built-in player and accepted by the cloud transcription API; **WAV** plays locally but cannot be transcribed by the cloud API; **OPUS** / **PCM** are exported for external sharing (not playable in the built-in player)
+- Files belong to the phone after sync and are deleted from the device; **Export Audio** in File Detail shares the synced local file directly (even while disconnected)
 </details>
 
 <details>
@@ -278,12 +285,17 @@ com.plaud.template/
 
 ### Supported Devices
 
-| SN Prefix | Type | Device |
-|-----------|------|--------|
-| 881 | notepro | Plaud NotePro |
-| 882 | notepins | Plaud NotePin S |
+The SDK exposes the `PlaudDeviceModel` enum to configure which Plaud hardware models your app accepts during scanning and connecting. When `supportedModels` is omitted in `initSDK`, the SDK defaults to **Plaud NotePro** and **Plaud NotePin S** only — all other models that are not included in the active whitelist (including other existing models and future hardware models) are automatically filtered out by the SDK during scanning and connecting. Passing `supportedModels` explicitly in `initSDK` **overrides (replaces)** this default set rather than appending to it.
 
-> The device type string is derived from the SN prefix and is the cloud registry key together with the SN — keep it consistent across every API call for the same device.
+| Device | iOS (`PlaudDeviceModel`) | Android (`sdk.PlaudDeviceModel`) | Cloud Type | Default |
+|--------|--------------------------|----------------------------------|------------|---------|
+| Plaud NotePro | `.notePro` | `PlaudDeviceModel.NOTE_PRO` | `notepro` | Yes |
+| Plaud NotePin S | `.notePinS` | `PlaudDeviceModel.NOTE_PIN_S` | `notepins` | Yes |
+| Plaud Note | `.note` | `PlaudDeviceModel.NOTE` | `note` | Opt-in |
+| Plaud NotePin | `.notePin` | `PlaudDeviceModel.NOTE_PIN` | `notepin` | Opt-in |
+| Plaud One | `.plaudOne` | `PlaudDeviceModel.PLAUD_ONE` | `plaudone` | Opt-in |
+
+> You do not need to filter serial number prefixes manually in your app — omit `supportedModels` to keep the default whitelist (`NotePro` + `NotePin S`), or pass `supportedModels` to `initSDK` to replace it with the exact models your app supports, and let `PlaudDeviceAgent` automatically filter out all unselected models during scan and connect. The cloud registry is keyed by `(type, sn)` — keep the device type consistent across cloud API calls for the same device.
 
 ### Credential Configuration
 
@@ -327,9 +339,26 @@ If you're building your own app from scratch (not using the Template App), follo
 ```swift
 import PlaudDeviceBasicSDK
 
+// 1. Omit supportedModels to use the default whitelist:
+//    PlaudDeviceAgent.defaultSupportedModels ([.notePro, .notePinS])
 PlaudDeviceAgent.shared.initSDK(
     userAccessToken: "your-jwt-token",
     customDomain: "platform-us.plaud.ai"  // domain only, no https://
+)
+
+// 2. Pass supportedModels to override (replace) the default whitelist.
+//    Example A — restrict to Plaud NotePro only (excludes NotePin S):
+PlaudDeviceAgent.shared.initSDK(
+    userAccessToken: "your-jwt-token",
+    customDomain: "platform-us.plaud.ai",
+    supportedModels: [.notePro]
+)
+
+//    Example B — expand to include Plaud Note alongside the default models:
+PlaudDeviceAgent.shared.initSDK(
+    userAccessToken: "your-jwt-token",
+    customDomain: "platform-us.plaud.ai",
+    supportedModels: [.notePro, .notePinS, .note]
 )
 ```
 
@@ -337,6 +366,17 @@ PlaudDeviceAgent.shared.initSDK(
 |-----------|----------|-------------|
 | `userAccessToken` | Yes | JWT token for device authentication. Handshake token is auto-parsed from the `sub` field. |
 | `customDomain` | Yes | Server domain without `https://` prefix. |
+| `extra` | No | Optional `[String: String]` metadata (defaults to `[:]`). |
+| `supportedModels` | No | `Set<PlaudDeviceModel>` accepted during scanning and connecting. Overrides the default set (`PlaudDeviceAgent.defaultSupportedModels`, i.e., `[.notePro, .notePinS]`); omitting this parameter keeps the default. |
+
+You can inspect the active whitelist and resolve models without hardcoding serial number prefixes:
+
+```swift
+let activeModels: Set<PlaudDeviceModel> = PlaudDeviceAgent.shared.supportedModels
+let isAllowedBySN = PlaudDeviceAgent.isSupportedDevice(sn: serialNumber)
+let isAllowedDevice = PlaudDeviceAgent.isSupportedDevice(bleDevice)
+let displayName = PlaudDeviceModel.from(serialNumber: serialNumber)?.displayName
+```
 
 #### Dynamic Token Refresh
 
@@ -466,12 +506,49 @@ dependencies {
 
 ```kotlin
 import sdk.PlaudDeviceAgent
+import sdk.PlaudDeviceModel
 
+// 1. Omit supportedModels to use the default whitelist:
+//    PlaudDeviceAgent.DEFAULT_SUPPORTED_MODELS (NOTE_PRO, NOTE_PIN_S)
 PlaudDeviceAgent.initSDK(
     context = applicationContext,
     userAccessToken = "your-jwt-token",
     customDomain = "platform-us.plaud.ai"  // domain only, no https://
 )
+
+// 2. Pass supportedModels to override (replace) the default whitelist.
+//    Example A — restrict to Plaud NotePro only (excludes NotePin S):
+PlaudDeviceAgent.initSDK(
+    context = applicationContext,
+    userAccessToken = "your-jwt-token",
+    customDomain = "platform-us.plaud.ai",
+    supportedModels = setOf(PlaudDeviceModel.NOTE_PRO)
+)
+
+//    Example B — expand to include Plaud Note alongside the default models:
+PlaudDeviceAgent.initSDK(
+    context = applicationContext,
+    userAccessToken = "your-jwt-token",
+    customDomain = "platform-us.plaud.ai",
+    supportedModels = setOf(PlaudDeviceModel.NOTE_PRO, PlaudDeviceModel.NOTE_PIN_S, PlaudDeviceModel.NOTE)
+)
+```
+
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| `context` | Yes | Application `Context`. |
+| `userAccessToken` | Yes | JWT token for device authentication. Handshake token is auto-parsed from the `sub` field. |
+| `customDomain` | Yes | Server domain without `https://` prefix. |
+| `extra` | No | Optional `Map<String, String>` metadata (defaults to `emptyMap()`). |
+| `supportedModels` | No | `Collection<PlaudDeviceModel>` accepted during scanning and connecting. Overrides the default set (`PlaudDeviceAgent.DEFAULT_SUPPORTED_MODELS`, i.e., `setOf(PlaudDeviceModel.NOTE_PRO, PlaudDeviceModel.NOTE_PIN_S)`); omitting this parameter keeps the default. |
+
+You can inspect the active whitelist and resolve models without hardcoding serial number prefixes:
+
+```kotlin
+val activeModels: Set<PlaudDeviceModel> = PlaudDeviceAgent.supportedModels
+val isAllowedBySN = PlaudDeviceAgent.isSupportedDevice(serialNumber)
+val isAllowedDevice = PlaudDeviceAgent.isSupportedDevice(bleDevice)
+val displayName = PlaudDeviceModel.fromSerialNumber(serialNumber)?.displayName
 ```
 
 #### Device Connection
@@ -559,6 +636,7 @@ Integrate through these types only:
 |---|---|
 | `sdk.PlaudDeviceAgent` | Every device operation |
 | `sdk.PlaudDeviceAgentListener` | Every device callback |
+| `sdk.PlaudDeviceModel` | Hardware model enum for `supportedModels` whitelist and display names |
 | `BleDevice` / `BleFile` | Data carried by those callbacks |
 
 Everything else in the aar is internal implementation: it is obfuscated, and its
@@ -577,7 +655,7 @@ These APIs are called directly by the application, not through the SDK.
 
 Uses `X-Client-Id` + `X-Client-Api-Key` headers. Configure `PLAUD_CLIENT_ID` and `PLAUD_API_KEY` in `PartnerConfig.xcconfig` (iOS) or `local.properties` (Android). These are separate from the `USER_ACCESS_TOKEN` used for SDK initialization.
 
-API keys can be created in the Plaud Developer Portal under your application's API Keys panel. ([Apply to become a partner](https://dev.plaud.ai/contact) for access to the portal.)
+API keys can be created in the [Plaud Developer Portal](https://platform.plaud.ai/developer/portal) under your application's API Keys panel.
 
 ### Workflow
 

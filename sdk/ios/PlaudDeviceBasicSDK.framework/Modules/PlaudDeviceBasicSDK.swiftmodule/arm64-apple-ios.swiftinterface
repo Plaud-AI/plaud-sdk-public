@@ -1115,6 +1115,26 @@ extension PlaudDeviceBasicSDK.ChaCha20 {
   @objc override dynamic public init()
   @objc deinit
 }
+@objc public enum PlaudDeviceModel : Swift.Int, Swift.CaseIterable {
+  case note = 0
+  case notePin = 1
+  case notePro = 2
+  case notePinS = 3
+  case plaudOne = 4
+  public var displayName: Swift.String {
+    get
+  }
+  public static func from(serialNumber sn: Swift.String?) -> PlaudDeviceBasicSDK.PlaudDeviceModel?
+  public init?(rawValue: Swift.Int)
+  public typealias AllCases = [PlaudDeviceBasicSDK.PlaudDeviceModel]
+  public typealias RawValue = Swift.Int
+  nonisolated public static var allCases: [PlaudDeviceBasicSDK.PlaudDeviceModel] {
+    get
+  }
+  public var rawValue: Swift.Int {
+    get
+  }
+}
 @objc public enum PlaudDownloadFormat : Swift.Int {
   case pcm = 0
   @available(*, unavailable, message: "MP3 format is not supported")
@@ -1207,6 +1227,16 @@ extension PlaudDeviceBasicSDK.ChaCha20 {
 }
 @_inheritsConvenienceInitializers @_hasMissingDesignatedInitializers @objc public class PlaudDeviceAgent : ObjectiveC.NSObject {
   @objc public static let shared: PlaudDeviceBasicSDK.PlaudDeviceAgent
+  public static let defaultSupportedModels: Swift.Set<PlaudDeviceBasicSDK.PlaudDeviceModel>
+  public var supportedModels: Swift.Set<PlaudDeviceBasicSDK.PlaudDeviceModel> {
+    get
+  }
+  @available(swift, obsoleted: 1.0)
+  @objc(supportedModels) public var objc_supportedModels: [Foundation.NSNumber] {
+    @objc get
+  }
+  @objc public static func isSupportedDevice(sn: Swift.String?) -> Swift.Bool
+  @objc public static func isSupportedDevice(_ bleDevice: PlaudBleSDK.BleDevice?) -> Swift.Bool
   public var bleAgent: PlaudBleSDK.BleAgent?
   @objc public var currentDownloadSpeedKBps: Swift.Double {
     @objc get
@@ -1225,6 +1255,9 @@ extension PlaudDeviceBasicSDK.ChaCha20 {
     @objc set
   }
   @objc deinit
+  public func initSDK(userAccessToken: Swift.String, customDomain: Swift.String, extra: [Swift.String : Swift.String] = [:], supportedModels: Swift.Set<PlaudDeviceBasicSDK.PlaudDeviceModel>)
+  @available(swift, obsoleted: 1.0)
+  @objc(initSDKWithUserAccessToken:customDomain:extra:supportedModels:) public func objc_initSDK(userAccessToken: Swift.String, customDomain: Swift.String, extra: [Swift.String : Swift.String] = [:], supportedModels: [Foundation.NSNumber])
   @objc public func initSDK(userAccessToken: Swift.String, customDomain: Swift.String, extra: [Swift.String : Swift.String] = [:])
   @objc public func initSDK(hostName: Swift.String, appKey: Swift.String, appSecret: Swift.String, bindToken: Swift.String = "", extra: [Swift.String : Swift.String] = [:], customDomain: Swift.String? = nil, partnerToken: Swift.String? = nil)
   @objc public func setUserAccessToken(_ token: Swift.String?)
@@ -1795,6 +1828,9 @@ extension PlaudDeviceBasicSDK.AudioDecryptorError : Swift.Hashable {}
 extension PlaudDeviceBasicSDK.AudioDecryptorError : Swift.RawRepresentable {}
 extension PlaudDeviceBasicSDK.ChaCha20Error : Swift.Equatable {}
 extension PlaudDeviceBasicSDK.ChaCha20Error : Swift.Hashable {}
+extension PlaudDeviceBasicSDK.PlaudDeviceModel : Swift.Equatable {}
+extension PlaudDeviceBasicSDK.PlaudDeviceModel : Swift.Hashable {}
+extension PlaudDeviceBasicSDK.PlaudDeviceModel : Swift.RawRepresentable {}
 extension PlaudDeviceBasicSDK.PlaudDownloadFormat : Swift.Equatable {}
 extension PlaudDeviceBasicSDK.PlaudDownloadFormat : Swift.Hashable {}
 extension PlaudDeviceBasicSDK.PlaudDownloadFormat : Swift.RawRepresentable {}

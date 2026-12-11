@@ -3,6 +3,7 @@ package com.plaud.template.managers
 import android.content.Context
 import android.util.Log
 import com.plaud.template.common.AppLog
+import com.plaud.template.common.JwtUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,7 @@ import org.json.JSONObject
 import sdk.NiceBuildSdk
 import sdk.PlaudDeviceAgent
 import sdk.PlaudDeviceAgentListener
+import sdk.PlaudDeviceModel
 import sdk.firmware.FirmwareUpdateCallback
 import sdk.firmware.FirmwareUpdateInfo
 import sdk.firmware.FirmwareDownloadResult
@@ -44,9 +46,6 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
     companion object {
         private const val TAG = "DeviceManager"
 
-        /** Template app scope: NotePro (881) and NotePin S (882) only. */
-        fun isSupportedDevice(sn: String?): Boolean =
-            sn != null && (sn.startsWith("881") || sn.startsWith("882"))
         private const val CONNECT_TIMEOUT = 30_000L
         private const val HANDSHAKE_TIMEOUT = 60_000L
 
@@ -62,22 +61,24 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         /** Device recovery: wait for the device to re-advertise (new MAC) after depair. */
         private const val RECOVERY_RESCAN_TIMEOUT_MS = 20_000L
 
+        /** bleConnectStage details for server-provided credentials missing before the handshake. */
+        private val CREDENTIAL_ERRORS = setOf(
+            "sn_signature_empty", "sn_signature_invalid",
+            "user_rsa_public_key_empty", "user_rsa_public_key_invalid", "bind_token_empty"
+        )
+
         /** Failure text used when a scan is refused because the phone's Bluetooth is off. */
         const val BLUETOOTH_OFF_MESSAGE = "Bluetooth is off. Turn it on to find your device."
 
         /**
          * Pick-list label for a scan hit. BLE local names sometimes arrive with control bytes or
          * broken UTF-8, which rendered as garbage in the device list (PLA2-325): drop those and
-         * fall back to the model name from the SN prefix, like the connected-device card does.
+         * fall back to the SDK model display name, like the connected-device card does.
          */
         fun scanDisplayName(rawName: String?, sn: String): String {
-            val cleaned = rawName?.filter { !it.isISOControl() && it != '�' }?.trim().orEmpty()
+            val cleaned = rawName?.filter { !it.isISOControl() && it != '\uFFFD' }?.trim().orEmpty()
             if (cleaned.isNotEmpty()) return cleaned
-            return when {
-                sn.startsWith("881") -> "Plaud NotePro"
-                sn.startsWith("882") -> "Plaud NotePin S"
-                else -> "Plaud Device"
-            }
+            return PlaudDeviceModel.fromSerialNumber(sn)?.displayName ?: "Plaud Device"
         }
 
         @Volatile
@@ -172,12 +173,20 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
             AppLog.w(TAG, "set Partner API baseUrl failed", e)
         }
 
-        // GA facade init (E2EE devices need no appKey/appSecret; token = userAccessToken model)
+        // GA facade init (E2EE devices need no appKey/appSecret; token = userAccessToken model).
+        // Model whitelist:
+        // - Omit `supportedModels` to keep the SDK default (`PlaudDeviceAgent.DEFAULT_SUPPORTED_MODELS`,
+        //   which allows Plaud NotePro and Plaud NotePin S).
+        // - Pass `supportedModels` to override (replace, not append to) the default set.
+        //   Examples:
+        //     supportedModels = setOf(PlaudDeviceModel.NOTE_PRO) // NotePro only (excludes NotePin S)
+        //     supportedModels = setOf(PlaudDeviceModel.NOTE_PRO, PlaudDeviceModel.NOTE_PIN_S, PlaudDeviceModel.NOTE) // Add Note alongside defaults
         PlaudDeviceAgent.listener = agentListener
         PlaudDeviceAgent.initSDK(
             context = ctx,
             userAccessToken = partnerToken,
-            customDomain = platformHost.removePrefix("https://")
+            customDomain = platformHost.removePrefix("https://"),
+            supportedModels = setOf(PlaudDeviceModel.NOTE_PRO, PlaudDeviceModel.NOTE_PIN_S)
         )
 
         // Silence the BLE SDK's per-packet DEBUG spam (OtaPushHelper logs ~5 lines per 80-byte
@@ -202,6 +211,15 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
     @Volatile
     private var awaitingHandshake = false
 
+    /**
+     * Connect-stage reports for the in-flight connect. No stage at all, or a missing/invalid
+     * pre-handshake credential, means the server side (token / environment) failed — not a lock.
+     */
+    @Volatile
+    private var sawConnectStage = false
+    @Volatile
+    private var credentialRejected = false
+
     /** The in-flight connect was started by auto-reconnect (no connect sheet is open). */
     @Volatile
     private var isAutoReconnectAttempt = false
@@ -214,13 +232,11 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
 
         override fun bleScanResult(devices: List<BleDevice>) {
             scope.launch {
-                // Template app supports NotePro (881) and NotePin S (882) only — filter out
-                // other project codes (880 NotePin / 888 Note / ...) at the single entry point.
-                val supported = devices.filter { isSupportedDevice(it.getSerialNumber()) }
+                // PlaudDeviceAgent enforces the configured supportedModels whitelist during scan and connect.
                 scannedBleDevices.clear()
-                scannedBleDevices.addAll(supported)
+                scannedBleDevices.addAll(devices)
 
-                val scanned = supported.mapNotNull { device ->
+                val scanned = devices.mapNotNull { device ->
                     val sn = device.getSerialNumber() ?: device.getMacAddress() ?: return@mapNotNull null
                     val bleName = scanDisplayName(device.getName(), sn)
                     if (bleName.isNotBlank()) scannedNames[sn] = bleName
@@ -242,7 +258,7 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
                 // fresh BleDevice to the recovery flow and skip auto-reconnect for this result.
                 val rescanSN = recoveryRescanSN
                 if (rescanSN != null) {
-                    supported.firstOrNull { it.getSerialNumber() == rescanSN }?.let { fresh ->
+                    devices.firstOrNull { it.getSerialNumber() == rescanSN }?.let { fresh ->
                         recoveryRescanSN = null
                         recoveryRescanSignal?.complete(fresh)
                         return@launch
@@ -313,6 +329,8 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
             // such as sn_signature_invalid). Logged for diagnostics — this reveals which layer refused
             // a rejected handshake (RSA pre-handshake vs the userToken handshake).
             AppLog.i(TAG, "bleConnectStage sn=${sn ?: "-"} stage=$stage detail=${detail ?: "-"}")
+            sawConnectStage = true
+            if (detail in CREDENTIAL_ERRORS) credentialRejected = true
         }
 
         override fun bleBind(sn: String?, status: Int, protVersion: Int, timezone: Int) {
@@ -621,18 +639,28 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
      * previous account rejects the current user this way (iOS: GATT then drop; Android: connect-fail
      * timeout). Surface a Failed and, when this was a background auto-reconnect (no connect sheet is
      * watching), stop the reconnect loop and offer the recovery flow on Home (lifecycle guide §3.3).
+     * A server-side credential failure is not a lock: report it instead of offering recovery.
      */
     private fun onHandshakeRejected() {
         awaitingHandshake = false
         val wasAuto = isAutoReconnectAttempt
         isAutoReconnectAttempt = false
-        AppLog.w(TAG, "handshake rejected (auto=$wasAuto)")
-        _connectionState.value = DeviceConnectionState.Failed(
+        // The SDK can still reach the BLE stages on a cached sn-signature after the server rejected
+        // an expired token; recovery needs a valid token anyway, so treat that as a credential failure.
+        val tokenExpired = JwtUtils.parse(partnerToken)
+            ?.let { it.expSeconds > 0 && it.expSeconds * 1000 <= System.currentTimeMillis() } ?: false
+        val lockSuspected = sawConnectStage && !credentialRejected && !tokenExpired
+        AppLog.w(TAG, "handshake rejected (auto=$wasAuto, lockSuspected=$lockSuspected)")
+        val message = if (lockSuspected) {
             "The device refused the connection — it may still be locked by another account."
-        )
+        } else {
+            "Server verification failed. Check your token and Server Environment in Settings."
+        }
+        _connectionState.value = DeviceConnectionState.Failed(message, canRecover = lockSuspected)
         if (wasAuto) {
             suppressAutoReconnect = true
-            pendingConnectDevice?.let { _recoveryOffers.tryEmit(it) }
+            if (lockSuspected) pendingConnectDevice?.let { _recoveryOffers.tryEmit(it) }
+            else _cloudAlerts.tryEmit(message)
         }
     }
 
@@ -785,16 +813,10 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
     // MARK: - Connection
 
     /**
-     * Infer the device type from the SN prefix, used by signAndStoreDeviceSn.
-     * Kept consistent with BleManager.getDeviceType in the TOB source.
+     * Resolve the cloud API device type from the SDK's [PlaudDeviceModel], used by
+     * signAndStoreDeviceSn and cloud binding endpoints.
      */
-    private fun getDeviceType(sn: String): String = when {
-        sn.startsWith("881") -> "notepro"
-        sn.startsWith("880") -> "notepin"
-        sn.startsWith("882") -> "notepins"
-        sn.startsWith("888") -> "note"
-        else -> "note"
-    }
+    private fun getDeviceType(sn: String): String = PairedDeviceInfo.deviceType(sn)
 
 
     override fun connect(device: ScannedDevice, userId: String, userInitiated: Boolean) {
@@ -817,6 +839,8 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
 
         pendingConnectSN = sn
         awaitingHandshake = true
+        sawConnectStage = false
+        credentialRejected = false
         scope.launch(Dispatchers.IO) {
             try {
                 // Step 1: wait for the partner RSA key pair to be ready.

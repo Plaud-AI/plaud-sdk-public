@@ -226,86 +226,107 @@
         android:paddingBottom="12dp"
         android:visibility="gone">
 
-        <!-- Time row -->
-        <RelativeLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content">
-
-            <TextView
-                android:id="@+id/currentTimeLabel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_alignParentStart="true"
-                android:fontFamily="sans-serif"
-                android:text="00:00:00"
-                android:textColor="@color/black"
-                android:textSize="13sp" />
-
-            <TextView
-                android:id="@+id/totalTimeLabel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_alignParentEnd="true"
-                android:fontFamily="sans-serif"
-                android:text="00:00:00"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-        </RelativeLayout>
-
-        <!-- Progress slider -->
-        <SeekBar
-            android:id="@+id/progressSlider"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:max="1000"
-            android:progressTint="#3D3D3D"
-            android:progressBackgroundTint="#EBEBEB"
-            android:thumbTint="@android:color/transparent"
-            android:splitTrack="false" />
-
-        <!-- Controls -->
+        <!-- Playable controls group -->
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:id="@+id/playerControlsGroup"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="12dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="vertical">
 
-            <ImageButton
-                android:id="@+id/rewindButton"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Rewind 5 seconds"
-                android:scaleType="fitCenter"
-                android:src="@drawable/icon_rewind5"
-                android:tint="@color/dark_gray" />
+            <!-- Time row -->
+            <RelativeLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
 
-            <ImageButton
-                android:id="@+id/playPauseButton"
-                android:layout_width="56dp"
-                android:layout_height="40dp"
-                android:layout_marginStart="24dp"
-                android:layout_marginEnd="24dp"
-                android:background="@drawable/bg_play_button"
-                android:contentDescription="Play/Pause"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_play_arrow"
-                android:tint="@color/white" />
+                <TextView
+                    android:id="@+id/currentTimeLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_alignParentStart="true"
+                    android:fontFamily="sans-serif"
+                    android:text="00:00:00"
+                    android:textColor="@color/black"
+                    android:textSize="13sp" />
 
-            <ImageButton
-                android:id="@+id/forwardButton"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Forward 5 seconds"
-                android:scaleType="fitCenter"
-                android:src="@drawable/icon_forward5"
-                android:tint="@color/dark_gray" />
+                <TextView
+                    android:id="@+id/totalTimeLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_alignParentEnd="true"
+                    android:fontFamily="sans-serif"
+                    android:text="00:00:00"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
+            </RelativeLayout>
+
+            <!-- Progress slider -->
+            <SeekBar
+                android:id="@+id/progressSlider"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:max="1000"
+                android:progressTint="#3D3D3D"
+                android:progressBackgroundTint="#EBEBEB"
+                android:thumbTint="@android:color/transparent"
+                android:splitTrack="false" />
+
+            <!-- Controls -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/rewindButton"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Rewind 5 seconds"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/icon_rewind5"
+                    android:tint="@color/dark_gray" />
+
+                <ImageButton
+                    android:id="@+id/playPauseButton"
+                    android:layout_width="56dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="24dp"
+                    android:layout_marginEnd="24dp"
+                    android:background="@drawable/bg_play_button"
+                    android:contentDescription="Play/Pause"
+                    android:padding="8dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_play_arrow"
+                    android:tint="@color/white" />
+
+                <ImageButton
+                    android:id="@+id/forwardButton"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Forward 5 seconds"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/icon_forward5"
+                    android:tint="@color/dark_gray" />
+            </LinearLayout>
         </LinearLayout>
+
+        <!-- Shown when the synced audio format cannot be played in the built-in player -->
+        <TextView
+            android:id="@+id/playbackUnsupportedLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif"
+            android:gravity="center"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp"
+            android:visibility="gone" />
     </LinearLayout>
 
 </FrameLayout>

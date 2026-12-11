@@ -18,4 +18,10 @@ struct RecordingFile: Identifiable, Codable {
 
 extension RecordingFile {
     static let defaultName = "Untitled Recording"
+
+    /// Resolves the synced local audio file on disk, or `nil` when not synced or missing.
+    var resolvedLocalURL: URL? {
+        guard let path = RecordingStore.shared.resolveAbsolutePath(for: self) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.plaud.template.common.AudioExportFormatOption
 import com.plaud.template.models.RecordingFile
 import java.io.File
 
@@ -16,6 +17,7 @@ object RecordingStore {
     private const val KEY_USER_ID = "user_id"
     private const val KEY_AUTO_SYNC = "is_auto_sync_enabled"
     private const val KEY_FAST_TRANSFER_HIDE = "fast_transfer_never_show"
+    private const val KEY_AUDIO_EXPORT_FORMAT = AudioExportFormatOption.STORAGE_KEY
     private const val RECORDINGS_FILE = "recordings.json"
 
     private lateinit var appContext: Context
@@ -130,9 +132,9 @@ object RecordingStore {
         get() = prefs.getString("server_domain_override", null)
         set(value) = prefs.edit().putString("server_domain_override", value).apply()
 
-    /** Default = test environment (cloud bind/unbind testing); switch via Settings → Environment. */
+    /** Default = Production (where customer tokens are issued); switch via Settings → Server Environment. */
     val activeServerDomain: String
-        get() = serverDomainOverride ?: TEST_SERVER_DOMAIN
+        get() = serverDomainOverride ?: PROD_SERVER_DOMAIN
 
     /** Entered the app from Welcome without pairing a device ("Connect device later"). */
     var hasSkippedOnboarding: Boolean
@@ -147,6 +149,18 @@ object RecordingStore {
     var fastTransferNeverShowAgain: Boolean
         get() = prefs.getBoolean(KEY_FAST_TRANSFER_HIDE, false)
         set(value) = prefs.edit().putBoolean(KEY_FAST_TRANSFER_HIDE, value).apply()
+
+    /** Persisted raw sync audio export format ("mp3", "wav", "opus", "pcm"). Defaults to "mp3". */
+    var audioExportFormatRawValue: String
+        get() = audioExportFormat.rawValue
+        set(value) {
+            audioExportFormat = AudioExportFormatOption.fromRawValue(value)
+        }
+
+    /** Selected sync audio export format. Defaults to MP3; takes effect immediately without restart. */
+    var audioExportFormat: AudioExportFormatOption
+        get() = AudioExportFormatOption.load(prefs, KEY_AUDIO_EXPORT_FORMAT)
+        set(value) = value.save(prefs, KEY_AUDIO_EXPORT_FORMAT)
 
     // --- Recording Files (JSON persistence) ---
 
@@ -233,6 +247,16 @@ object RecordingStore {
             if (!dir.exists()) dir.mkdirs()
             return dir
         }
+
+    /** Resolve the synced local audio file on disk, or null if not synced or missing. */
+    fun resolveLocalFile(file: RecordingFile): File? {
+        val path = file.localPath?.takeIf { it.isNotBlank() } ?: return null
+        val direct = File(path)
+        if (direct.exists() && direct.isFile) return direct
+        val inExportDir = File(exportDir, direct.name)
+        if (inExportDir.exists() && inExportDir.isFile) return inExportDir
+        return null
+    }
 
     fun clearAll() {
         synchronized(lock) {
