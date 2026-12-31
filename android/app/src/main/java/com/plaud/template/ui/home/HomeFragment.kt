@@ -230,16 +230,21 @@ class HomeFragment : Fragment() {
             binding.deviceNameLabel.text = getString(R.string.no_device)
             binding.statusDot.setBackgroundResource(R.drawable.bg_status_dot_gray)
             binding.statusLabel.text = getString(R.string.disconnected)
+            binding.batteryValueLabel.text = "--"
+            binding.storageValueLabel.text = "--"
+            binding.batteryFill.visibility = View.INVISIBLE
+            binding.storageFill.visibility = View.INVISIBLE
             return
         }
+        binding.statusDot.setBackgroundResource(R.drawable.bg_status_dot)
         binding.deviceNameLabel.text = device.displayName
         binding.statusLabel.text = getString(R.string.connected)
 
-        // Battery level. A negative level means "not reported yet" (the SDK hands us -1 until the
-        // device sends it, which showed up as "-1%" on NotePin S \u2014 PLA2-312): show a placeholder
-        // and a neutral, empty bar instead of a nonsense number.
+        // An unavailable reading is not a measured zero.
         val chargingPrefix = if (device.isCharging) "\u26A1 " else ""
-        val hasBattery = device.batteryLevel >= 0
+        val hasBattery = com.plaud.template.managers.BatteryRead.valid(device.batteryLevel)
+        binding.batteryFill.visibility = if (hasBattery && device.batteryLevel > 0) View.VISIBLE else View.INVISIBLE
+        binding.storageFill.visibility = View.VISIBLE
         binding.batteryValueLabel.text =
             if (hasBattery) "$chargingPrefix${device.batteryLevel}%" else "$chargingPrefix--"
 
@@ -254,6 +259,7 @@ class HomeFragment : Fragment() {
 
         // Battery bar width
         binding.batteryFill.post {
+            if (_binding == null || currentDevice !== device) return@post
             val parent = binding.batteryFill.parent as? View ?: return@post
             val parentWidth = parent.width
             val level = device.batteryLevel.coerceAtLeast(0)
@@ -268,6 +274,7 @@ class HomeFragment : Fragment() {
 
         // Storage bar width
         binding.storageFill.post {
+            if (_binding == null || currentDevice !== device) return@post
             val parent = binding.storageFill.parent as? View ?: return@post
             val parentWidth = parent.width
             val ratio = device.storageUsageRatio
@@ -299,7 +306,12 @@ class HomeFragment : Fragment() {
         when (state) {
             is RecordingState.Recording -> {
                 binding.recordTitleLabel.text = getString(R.string.recording_ellipsis)
-                startRecordCardTimer(state.startedAt)
+                startRecordCardTimer(state)
+            }
+            is RecordingState.Paused -> {
+                stopRecordCardTimer()
+                binding.recordTitleLabel.text = getString(R.string.paused)
+                binding.recordSubtitleLabel.text = state.timerText(android.os.SystemClock.elapsedRealtime())
             }
             else -> {
                 binding.recordTitleLabel.text = getString(R.string.capture_moments)
@@ -309,16 +321,12 @@ class HomeFragment : Fragment() {
         }
     }
 
-    private fun startRecordCardTimer(startedAt: Long) {
+    private fun startRecordCardTimer(state: RecordingState.Recording) {
         stopRecordCardTimer()
         recordingTimerHandler = Handler(Looper.getMainLooper())
         recordingTimerRunnable = object : Runnable {
             override fun run() {
-                val elapsed = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
-                val h = elapsed / 3600
-                val m = (elapsed % 3600) / 60
-                val s = elapsed % 60
-                binding.recordSubtitleLabel.text = String.format("%02d:%02d:%02d", h, m, s)
+                binding.recordSubtitleLabel.text = state.timerText(android.os.SystemClock.elapsedRealtime())
                 recordingTimerHandler?.postDelayed(this, 1000)
             }
         }

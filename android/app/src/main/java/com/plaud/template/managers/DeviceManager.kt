@@ -1,6 +1,11 @@
 package com.plaud.template.managers
 
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.util.Log
 import com.plaud.template.common.AppLog
 import com.plaud.template.common.JwtUtils
@@ -120,6 +125,48 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
 
     private var appContext: Context? = null
     private var scanTimeoutJob: Job? = null
+    private var connectJob: Job? = null
+    private var batteryJob: Job? = null
+    private val session = BleSession()
+    private val _recordFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    override val recordFailures = _recordFailures.asSharedFlow()
+
+    private var observingAdapter = false
+    private val adapterReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> handleRadioOff()
+                BluetoothAdapter.STATE_ON -> if (session.powerUp()) attemptReconnect()
+            }
+        }
+    }
+
+    private fun observeAdapter(ctx: Context) {
+        if (observingAdapter) return
+        // Process singleton; this protected system broadcast also comes from the Bluetooth UID.
+        ContextCompat.registerReceiver(ctx.applicationContext, adapterReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        observingAdapter = true
+        if (!isBluetoothEnabled) handleRadioOff()
+    }
+
+    private fun handleRadioOff() {
+        if (!session.powerDown()) return
+        reconnectJob?.cancel()
+        connectJob?.cancel()
+        batteryJob?.cancel()
+        scanTimeoutJob?.cancel()
+        scannedBleDevices.clear()
+        _scannedDevices.value = emptyList()
+        awaitingHandshake = false
+        isAutoReconnectAttempt = false
+        pendingConnectDevice = null
+        pendingConnectSN = null
+        _connectedDevice.value = null
+        _connectionState.value = DeviceConnectionState.Disconnected
+        AppLog.i(TAG, "Bluetooth off: suspended reconnect")
+    }
 
     /** Raw scanned BleDevice objects (needed when connecting) */
     private val scannedBleDevices = mutableListOf<BleDevice>()
@@ -189,6 +236,8 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
             supportedModels = setOf(PlaudDeviceModel.NOTE_PRO, PlaudDeviceModel.NOTE_PIN_S)
         )
 
+        observeAdapter(ctx)
+
         // Silence the BLE SDK's per-packet DEBUG spam (OtaPushHelper logs ~5 lines per 80-byte
         // packet during OTA ≈ 200 lines/s); INFO keeps connection/state logs.
         try {
@@ -231,7 +280,9 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
     private val agentListener = object : PlaudDeviceAgentListener {
 
         override fun bleScanResult(devices: List<BleDevice>) {
+            val generation = session.generation
             scope.launch {
+                if (session.radioOff || generation != session.generation) return@launch
                 // PlaudDeviceAgent enforces the configured supportedModels whitelist during scan and connect.
                 scannedBleDevices.clear()
                 scannedBleDevices.addAll(devices)
@@ -288,7 +339,13 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
                 }
                 return
             }
+            val generation = session.generation
             scope.launch {
+                if (generation != session.generation || session.radioOff) return@launch
+                if (!isBluetoothEnabled) {
+                    handleRadioOff()
+                    return@launch
+                }
                 when (state) {
                     1 -> {
                         if (awaitingHandshake) {
@@ -339,24 +396,30 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
                 recoverySignal?.complete(status == 0)
                 return
             }
-            if (status == 0) awaitingHandshake = false
-            if (status == 0 && sn != null) {
-                scope.launch { onDeviceConnected(sn) }
-                // Report cloud binding on every successful connect (idempotent for the same owner)
+            val generation = session.generation
+            if (status == 0 && sn != null) scope.launch {
+                if (generation != session.generation || session.radioOff || !isBluetoothEnabled) return@launch
+                awaitingHandshake = false
+                onDeviceConnected(sn)
                 cloudBind(sn)
             }
         }
 
-        override fun blePowerChange(power: Int, oldPower: Int) {
-            scope.launch {
-                _connectedDevice.value?.let { _connectedDevice.value = it.copy(batteryLevel = power) }
-            }
-        }
+        override fun blePowerChange(power: Int, oldPower: Int) = acceptBattery(power)
 
-        override fun bleChargingState(isCharging: Boolean, level: Int) {
+        override fun bleChargingState(isCharging: Boolean, level: Int) = acceptBattery(level, isCharging)
+
+        override fun bleOperationFailed(operation: String, reason: String) {
+            if (operation !in setOf("startRecord", "stopRecord", "pauseRecord", "resumeRecord", "refreshRecordState")) return
+            val generation = session.generation
             scope.launch {
-                _connectedDevice.value?.let {
-                    _connectedDevice.value = it.copy(isCharging = isCharging, batteryLevel = level)
+                if (generation != session.generation || session.radioOff) return@launch
+                if (operation != "refreshRecordState") _recordFailures.tryEmit(Unit)
+                // A single rejected command need not mean the link was dropped.
+                if (!isBluetoothEnabled) handleRadioOff()
+                else if (_connectedDevice.value != null &&
+                    runCatching { PlaudDeviceAgent.isConnected() }.getOrNull() == false) {
+                    onDeviceDisconnected()
                 }
             }
         }
@@ -371,22 +434,22 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
 
         override fun bleRecordStart(sessionId: Long, start: Long, status: Int, scene: Int, startTime: Long, reason: Int) {
             AppLog.i(TAG, "bleRecordStart: sessionId=$sessionId")
-            RecordingManager.shared.handleRecordStart(sessionId.toInt(), sessionId.toInt())
+            RecordingManager.shared.handleRecordStart(sessionId)
         }
 
         override fun bleRecordStop(sessionId: Long, reason: Int, fileExist: Boolean, fileSize: Long) {
             AppLog.i(TAG, "bleRecordStop: sessionId=$sessionId")
-            RecordingManager.shared.handleRecordStop(sessionId.toInt())
+            RecordingManager.shared.handleRecordStop(sessionId)
         }
 
         override fun bleRecordPause(sessionId: Long, reason: Int, fileExist: Boolean, fileSize: Long) {
             AppLog.i(TAG, "bleRecordPause: sessionId=$sessionId")
-            RecordingManager.shared.handleRecordPause(sessionId.toInt())
+            RecordingManager.shared.handleRecordPause(sessionId)
         }
 
         override fun bleRecordResume(sessionId: Long, start: Long, status: Int, scene: Int, startTime: Long) {
             AppLog.i(TAG, "bleRecordResume: sessionId=$sessionId")
-            RecordingManager.shared.handleRecordResume(sessionId.toInt(), startTime.toInt())
+            RecordingManager.shared.handleRecordResume(sessionId, status)
         }
 
         override fun blePenState(state: Int, privacy: Int, keyState: Int, uDisk: Int) {
@@ -404,12 +467,12 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
             AppLog.i(TAG, "record state refreshed: deviceRecording=$isRecording, appState=$appState, sessionId=$sessionId")
             if (isRecording) {
                 if (appState is RecordingState.Idle) {
-                    RecordingManager.shared.handleRecordStart(sessionId.toInt(), sessionId.toInt())
+                    RecordingManager.shared.handleRecordStart(sessionId, restored = true)
                 }
             } else {
                 // Device idle: if the app is still in a recording/paused state, correct it to Idle
                 if (appState !is RecordingState.Idle) {
-                    RecordingManager.shared.handleRecordStop(sessionId.toInt())
+                    RecordingManager.shared.handleRecordStop(sessionId)
                 }
             }
         }
@@ -452,6 +515,32 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
     @Volatile
     private var recoveryRescanSignal: CompletableDeferred<BleDevice>? = null
 
+    private fun acceptBattery(level: Int, charging: Boolean? = null) {
+        if (!BatteryRead.valid(level)) return
+        val generation = session.generation
+        scope.launch {
+            if (session.radioOff || session.generation != generation) return@launch
+            val device = _connectedDevice.value ?: return@launch
+            _connectedDevice.value = device.copy(batteryLevel = level, isCharging = charging ?: device.isCharging)
+            batteryJob?.cancel()
+        }
+    }
+
+    private fun retryBattery(sn: String) {
+        batteryJob?.cancel()
+        val generation = session.generation
+        batteryJob = scope.launch {
+            BatteryRead.retry(wait = { delay(it) }, stillUnknown = {
+                val device = _connectedDevice.value
+                session.generation == generation && !session.radioOff && device != null &&
+                    device.serialNumber == sn && !BatteryRead.valid(device.batteryLevel)
+            }, read = {
+                try { PlaudDeviceAgent.getChargingState() }
+                catch (e: Exception) { AppLog.w(TAG, "Battery cache not ready", e) }
+            })
+        }
+    }
+
     // MARK: - Successful-connection handling
 
     private fun onDeviceConnected(sn: String?) {
@@ -479,7 +568,7 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         _connectedDevice.value = PlaudDevice(
             serialNumber = deviceSN,
             name = deviceName,
-            batteryLevel = 0, isCharging = false,
+            batteryLevel = BatteryRead.UNKNOWN, isCharging = false,
             storageUsed = 0L, storageTotal = 0L,
             firmwareVersion = "", latestFirmwareVersion = null, supportWiFi = false
         )
@@ -502,6 +591,7 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         } catch (e: Exception) { AppLog.w(TAG, "read versionName failed", e) }
 
         refreshDeviceInfo()
+        retryBattery(deviceSN)
         // After connecting, query the device recording state to correct possible state drift (mirrors the iOS blePenState recording sync)
         refreshRecordState()
         // Check for a firmware update (sets latestFirmwareVersion when available)
@@ -665,12 +755,15 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
     }
 
     private fun onDeviceDisconnected() {
+        if (_connectedDevice.value == null && _connectionState.value is DeviceConnectionState.Scanning) return
+        session.invalidate()
+        batteryJob?.cancel()
         _connectionState.value = DeviceConnectionState.Disconnected
         _connectedDevice.value = null
 
         // Unexpected disconnect → persistent auto-reconnect (not during user-initiated
         // disconnect/unpair/adding a device/OTA)
-        if (!suppressAutoReconnect && RecordingStore.lastConnectedDeviceSN != null) {
+        if (mayRescan()) {
             startAutoReconnect(initialDelayMs = 2_000)
         }
     }
@@ -688,11 +781,10 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         reconnectJob = scope.launch {
             delay(initialDelayMs)
             while (reconnectAttempts < maxReconnectAttempts) {
-                if (suppressAutoReconnect || RecordingStore.lastConnectedDeviceSN == null) return@launch
-                when (_connectionState.value) {
-                    is DeviceConnectionState.Connected,
-                    is DeviceConnectionState.Connecting -> return@launch
-                    else -> {}
+                if (!mayRescan()) return@launch
+                if (!isBluetoothEnabled) {
+                    handleRadioOff()
+                    return@launch
                 }
                 reconnectAttempts++
                 AppLog.i(TAG, "auto-reconnect attempt #$reconnectAttempts/$maxReconnectAttempts")
@@ -721,6 +813,7 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         }
 
     override fun switchDevice(sn: String) {
+        cancelPendingWork()
         // Disconnect current device, then scan + auto-connect the selected one
         suppressAutoReconnect = false
         reconnectAttempts = 0
@@ -729,30 +822,26 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         RecordingStore.lastConnectedDeviceSN = sn
         _connectionState.value = DeviceConnectionState.Scanning
         // Delay to let the BLE stack finish disconnecting before scanning again
+        val generation = session.generation
         scope.launch {
             delay(1_500)
-            startScan()
+            if (generation == session.generation && !suppressAutoReconnect && !session.radioOff) startScan()
         }
     }
 
+    private fun mayRescan() = session.mayRescan(_connectionState.value, suppressAutoReconnect,
+        RecordingStore.lastConnectedDeviceSN != null, _firmwareUpdateState.value?.phase, recoveryInProgress)
+
     override fun attemptReconnect() {
-        if (suppressAutoReconnect) return
-        // Explicit OTA guard (mirrors iOS isOTAInProgress check)
-        when (_firmwareUpdateState.value?.phase) {
-            FirmwareUpdateUiState.Phase.DOWNLOADING,
-            FirmwareUpdateUiState.Phase.INSTALLING,
-            FirmwareUpdateUiState.Phase.RESTARTING -> return
-            else -> {}
+        if (!isBluetoothEnabled) {
+            handleRadioOff()
+            return
         }
-        if (RecordingStore.lastConnectedDeviceSN == null) return
-        when (_connectionState.value) {
-            is DeviceConnectionState.Connected,
-            is DeviceConnectionState.Connecting,
-            is DeviceConnectionState.Scanning -> return
-            else -> {}
-        }
+        // Also reconcile a power-on broadcast missed while the app was cached.
+        session.powerUp()
+        if (!mayRescan() || reconnectJob?.isActive == true) return
         reconnectAttempts = 0
-        AppLog.i(TAG, "attemptReconnect: starting persistent reconnect for ${RecordingStore.lastConnectedDeviceSN}")
+        AppLog.i(TAG, "attemptReconnect: starting persistent reconnect")
         startAutoReconnect()
     }
 
@@ -787,6 +876,7 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
             return
         }
 
+        session.powerUp()
         _connectionState.value = DeviceConnectionState.Scanning
 
         try {
@@ -820,6 +910,11 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
 
 
     override fun connect(device: ScannedDevice, userId: String, userInitiated: Boolean) {
+        if (!isBluetoothEnabled || session.radioOff) {
+            _connectionState.value = DeviceConnectionState.Failed(BLUETOOTH_OFF_MESSAGE)
+            return
+        }
+        cancelPendingWork(keepRetryLoop = !userInitiated)
         isAutoReconnectAttempt = !userInitiated
         pendingConnectDevice = device
         // Explicit user connect: re-enable auto-reconnect
@@ -841,7 +936,8 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
         awaitingHandshake = true
         sawConnectStage = false
         credentialRejected = false
-        scope.launch(Dispatchers.IO) {
+        val generation = session.generation
+        connectJob = scope.launch(Dispatchers.IO) {
             try {
                 // Step 1: wait for the partner RSA key pair to be ready.
                 // initSDK fetches keys asynchronously (gen-key over HTTP); if connect runs before the
@@ -862,23 +958,44 @@ class DeviceManager private constructor() : DeviceManagerProtocol {
 
                 // Step 3: BLE connect via the facade (handshake token resolved from the JWT internally)
                 AppLog.i(TAG, "connectBleDevice: sn=$sn, signSuccess=$signSuccess")
+                ensureActive()
+                if (generation != session.generation || session.radioOff) return@launch
                 PlaudDeviceAgent.connectBleDevice(bleDevice)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.e(TAG, "connectBleDevice failed", e)
                 scope.launch {
-                    _connectionState.value = DeviceConnectionState.Failed("Connection failed: ${e.message}")
+                    if (generation == session.generation) {
+                        awaitingHandshake = false
+                        _connectionState.value = DeviceConnectionState.Failed("Connection failed: ${e.message}")
+                    }
                 }
             }
         }
     }
 
+    private fun cancelPendingWork(keepRetryLoop: Boolean = false) {
+        session.invalidate()
+        batteryJob?.cancel()
+        connectJob?.cancel()
+        if (!keepRetryLoop) reconnectJob?.cancel()
+        scanTimeoutJob?.cancel()
+        awaitingHandshake = false
+    }
+
     override fun disconnect() {
         // User-initiated disconnect: suppress auto-reconnect
         suppressAutoReconnect = true
+        cancelPendingWork()
+        if (_connectionState.value is DeviceConnectionState.Scanning) stopScan()
+        _connectionState.value = DeviceConnectionState.Disconnected
+        _connectedDevice.value = null
         try { PlaudDeviceAgent.disconnect() } catch (e: Exception) { }
     }
 
     override fun unpair() {
+        cancelPendingWork()
         suppressAutoReconnect = true
         reconnectAttempts = 0
 

@@ -5,14 +5,17 @@ plugins {
 
 android {
     namespace 'com.plaud.template'
-    compileSdk 34
+    compileSdk 35
 
     defaultConfig {
         applicationId "com.plaud.template"
         minSdk 21
         targetSdk 34
-        versionCode 72
-        versionName "1.1.10"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        versionCode 74
+        versionName "1.1.11"
 
         // User Access Token comes from local.properties (git-ignored), mirroring iOS
         // PartnerConfig.local.xcconfig — QA can swap tokens without editing source.
@@ -26,6 +29,10 @@ android {
         buildConfigField 'String', 'PLAUD_API_KEY', "\"${localProps.getProperty('PLAUD_API_KEY', '')}\""
     }
 
+    packaging {
+        jniLibs.useLegacyPackaging = false
+    }
+
     buildFeatures {
         buildConfig true
     }
@@ -35,7 +42,7 @@ android {
             // Signed with the debug keystore for internal QA distribution; supply a real
             // keystore via signingConfigs for store-facing builds.
             signingConfig signingConfigs.debug
-            minifyEnabled false
+            minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -91,7 +98,8 @@ dependencies {
     implementation 'com.github.tony19:logback-android:2.0.0'
     implementation 'org.slf4j:slf4j-api:1.7.32'
     implementation 'org.bouncycastle:bcprov-jdk15on:1.70'
-    implementation 'org.conscrypt:conscrypt-android:2.5.2'
+    implementation 'org.conscrypt:conscrypt-android:2.6.2'
+    implementation 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5'
     implementation 'org.java-websocket:Java-WebSocket:1.5.1'
     implementation 'com.google.guava:guava:28.2-android'
 

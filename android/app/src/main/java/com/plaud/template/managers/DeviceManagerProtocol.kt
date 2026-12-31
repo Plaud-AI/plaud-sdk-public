@@ -8,6 +8,7 @@ import com.plaud.template.models.ScannedDevice
 import kotlinx.coroutines.flow.StateFlow
 
 interface DeviceManagerProtocol {
+    val recordFailures: kotlinx.coroutines.flow.Flow<Unit> get() = kotlinx.coroutines.flow.emptyFlow()
     val connectionState: StateFlow<DeviceConnectionState>
     val connectedDevice: StateFlow<PlaudDevice?>
     val scannedDevices: StateFlow<List<ScannedDevice>>

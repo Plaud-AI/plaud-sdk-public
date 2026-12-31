@@ -30,11 +30,7 @@ class MockRecordingManager : RecordingManagerProtocol {
 
     override fun startRecord() {
         Log.d(TAG, "startRecord (mock)")
-        _state.value = RecordingState.Recording(
-            sessionId = 9001L,
-            startedAt = System.currentTimeMillis()
-        )
-
+        _state.value = RecordingState.Recording(9001L, android.os.SystemClock.elapsedRealtime())
         // Simulate a live waveform: generate a random volume every 50ms
         waveformJob?.cancel()
         waveformJob = scope.launch {
@@ -56,16 +52,12 @@ class MockRecordingManager : RecordingManagerProtocol {
     override fun pauseRecord() {
         Log.d(TAG, "pauseRecord (mock)")
         waveformJob?.cancel()
-        _state.value = RecordingState.Paused(sessionId = 9001L)
+        _state.value = _state.value.pause(9001L, android.os.SystemClock.elapsedRealtime())
     }
 
     override fun resumeRecord() {
         Log.d(TAG, "resumeRecord (mock)")
-        _state.value = RecordingState.Recording(
-            sessionId = 9001L,
-            startedAt = System.currentTimeMillis()
-        )
-
+        _state.value = _state.value.resume(9001L, 0, android.os.SystemClock.elapsedRealtime())
         waveformJob?.cancel()
         waveformJob = scope.launch {
             while (isActive) {

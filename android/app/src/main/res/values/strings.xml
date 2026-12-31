@@ -22,6 +22,8 @@
     <string name="home">Home</string>
     <string name="connected">Connected</string>
     <string name="disconnected">Disconnected</string>
+    <string name="record_reconnect">Reconnect your device to control recording.</string>
+    <string name="record_command_failed">Command failed. Try again.</string>
     <string name="no_device">No Device</string>
     <string name="battery">Battery</string>
     <string name="storage">Storage</string>

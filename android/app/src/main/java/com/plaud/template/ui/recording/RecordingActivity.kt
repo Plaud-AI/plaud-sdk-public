@@ -17,6 +17,7 @@ import com.plaud.template.PlaudTemplateApp
 import com.plaud.template.R
 import com.plaud.template.databinding.ActivityRecordingBinding
 import com.plaud.template.models.RecordingState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -50,7 +51,7 @@ class RecordingActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // When opening the recording page, proactively sync the recording state with the device to correct any possible drift
-        deviceManager.refreshRecordState()
+        if (deviceManager.connectedDevice.value != null) deviceManager.refreshRecordState()
     }
 
     private fun setupWaveformView() {
@@ -69,8 +70,16 @@ class RecordingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    recordingManager.state.collect { state ->
-                        updateUI(state)
+                    kotlinx.coroutines.flow.combine(recordingManager.state, deviceManager.connectedDevice) { state, device ->
+                        state to (device != null)
+                    }.distinctUntilChanged().collect { (state, connected) ->
+                        if (connected) updateUI(state) else showDisconnected()
+                    }
+                }
+                launch {
+                    deviceManager.recordFailures.collect {
+                        if (deviceManager.connectedDevice.value == null) showDisconnected()
+                        else showCommandFailure()
                     }
                 }
 
@@ -89,6 +98,23 @@ class RecordingActivity : AppCompatActivity() {
      */
     private var startingJob: kotlinx.coroutines.Job? = null
 
+    private fun showDisconnected() {
+        startingJob?.cancel()
+        stopTimer()
+        binding.recordingTitle.text = getString(R.string.disconnected)
+        binding.recordingSubtitle.text = getString(R.string.record_reconnect)
+        binding.recordButton.isEnabled = false
+        binding.recordButton.alpha = 0.5f
+        binding.pauseButton.visibility = View.GONE
+        binding.stopIcon.visibility = View.GONE
+        waveformView?.visibility = View.INVISIBLE
+    }
+
+    private fun showCommandFailure() {
+        updateUI(recordingManager.state.value)
+        binding.recordingTitle.text = getString(R.string.record_command_failed)
+    }
+
     private fun showStartingFeedback() {
         binding.recordingSubtitle.text = getString(R.string.starting_recording)
         binding.recordButton.isEnabled = false
@@ -97,7 +123,8 @@ class RecordingActivity : AppCompatActivity() {
         startingJob = lifecycleScope.launch {
             kotlinx.coroutines.delay(START_ACK_TIMEOUT_MS)
             // Still idle → the device never acknowledged; give the button back so the user can retry.
-            if (recordingManager.state.value is RecordingState.Idle) updateUI(RecordingState.Idle)
+            if (deviceManager.connectedDevice.value == null) showDisconnected()
+            else if (recordingManager.state.value is RecordingState.Idle) showCommandFailure()
         }
     }
 
@@ -125,12 +152,13 @@ class RecordingActivity : AppCompatActivity() {
                 binding.pauseButton.text = getString(R.string.pause)
                 waveformView?.visibility = View.VISIBLE
                 setRecordButtonSize(64)
-                startTimer(state.startedAt)
+                startTimer(state)
             }
             is RecordingState.Paused -> {
-                // Title shows "Paused", subtitle keeps the last timer text; main button = stop,
-                // the side button resumes.
                 stopTimer()
+                binding.recordingSubtitle.text = state.timerText(android.os.SystemClock.elapsedRealtime())
+                waveformView?.visibility = View.VISIBLE
+                setRecordButtonSize(64)
                 binding.recordingTitle.text = getString(R.string.paused)
                 binding.stopIcon.visibility = View.VISIBLE
                 binding.pauseButton.visibility = View.VISIBLE
@@ -140,6 +168,7 @@ class RecordingActivity : AppCompatActivity() {
     }
 
     private fun onPauseButtonTapped() {
+        if (deviceManager.connectedDevice.value == null) return showDisconnected()
         when (recordingManager.state.value) {
             is RecordingState.Recording -> recordingManager.pauseRecord()
             is RecordingState.Paused -> recordingManager.resumeRecord()
@@ -155,6 +184,7 @@ class RecordingActivity : AppCompatActivity() {
     }
 
     private fun onRecordButtonTapped() {
+        if (deviceManager.connectedDevice.value == null) return showDisconnected()
         when (recordingManager.state.value) {
             is RecordingState.Idle -> {
                 // The device takes about a second to acknowledge, and the UI only moves when its
@@ -177,16 +207,12 @@ class RecordingActivity : AppCompatActivity() {
         const val START_ACK_TIMEOUT_MS = 4_000L
     }
 
-    private fun startTimer(startedAt: Long) {
+    private fun startTimer(state: RecordingState.Recording) {
         stopTimer()
         timerHandler = Handler(Looper.getMainLooper())
         timerRunnable = object : Runnable {
             override fun run() {
-                val elapsed = ((System.currentTimeMillis() - startedAt) / 1000).toInt()
-                val h = elapsed / 3600
-                val m = (elapsed % 3600) / 60
-                val s = elapsed % 60
-                binding.recordingSubtitle.text = String.format("%02d:%02d:%02d", h, m, s)
+                binding.recordingSubtitle.text = state.timerText(android.os.SystemClock.elapsedRealtime())
                 timerHandler?.postDelayed(this, 500)
             }
         }

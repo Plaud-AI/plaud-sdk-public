@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/platform-iOS%2014%2B-blue" alt="iOS 14+">
   <img src="https://img.shields.io/badge/platform-Android%205.0%2B-brightgreen" alt="Android 5.0+">
   <img src="https://img.shields.io/badge/swift-5.0-orange" alt="Swift 5.0">
-  <img src="https://img.shields.io/badge/kotlin-1.8-purple" alt="Kotlin 1.8">
+  <img src="https://img.shields.io/badge/kotlin-2.2-purple" alt="Kotlin 2.2">
   <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
 </p>
 
@@ -107,7 +107,7 @@ Open `ios/PlaudTemplateApp.xcodeproj` in Xcode, select your physical device, and
 #### Prerequisites
 
 - Android Studio (JDK 17)
-- minSdk 21 (Android 5.0+), compileSdk 34
+- minSdk 21 (Android 5.0+), compileSdk 35
 - A Plaud partner account with User Access Token
 
 #### 1. Configure Credentials
@@ -136,7 +136,7 @@ cd android
 
 Or open `android/` in Android Studio and run on a physical device.
 
-> **Note:** The SDK ships native libraries for `arm64-v8a` / `armeabi-v7a` — use a physical device, not an emulator.
+> **Note:** The Android SDK supports `arm64-v8a` only, with both 4 KB and 16 KB memory pages. Use a physical device to test Bluetooth features.
 
 ### Server Environment
 

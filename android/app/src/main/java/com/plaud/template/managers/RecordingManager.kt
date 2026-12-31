@@ -2,7 +2,7 @@ package com.plaud.template.managers
 
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import android.os.SystemClock
 import com.plaud.template.common.AppLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,9 +45,7 @@ class RecordingManager private constructor() : RecordingManagerProtocol {
     private val _waveformLevel = MutableStateFlow(0f)
     override val waveformLevel: StateFlow<Float> = _waveformLevel.asStateFlow()
 
-    /** Current recording sessionId (needed to pass to pause/resume) */
-    @Volatile
-    private var currentSessionId = -1L
+    private val currentSessionId get() = _state.value.currentSessionId ?: -1L
 
     @Volatile
     private var latestLevel: Float = 0f
@@ -109,30 +107,21 @@ class RecordingManager private constructor() : RecordingManagerProtocol {
 
     // MARK: - Internal callbacks (forwarded by DeviceManager)
 
-    fun handleRecordStart(sessionId: Int, startTime: Int) {
-        // Idempotent: skip if the same session is already recording (both OnResponse and deviceOpRecordStart may fire)
-        val cur = _state.value
-        if (cur is RecordingState.Recording && cur.sessionId == sessionId.toLong()) return
-        currentSessionId = sessionId.toLong()
-        val startMillis: Long = when {
-            sessionId > 0 -> sessionId.toLong() * 1000
-            startTime > 0 -> startTime.toLong() * 1000
-            else -> System.currentTimeMillis()
-        }
+    fun handleRecordStart(sessionId: Long, restored: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
         scope.launch {
-            _state.value = RecordingState.Recording(
-                sessionId = sessionId.toLong(),
-                startedAt = startMillis
-            )
+            // A duplicate start must not reset the clock or unpause an existing session.
+            if (_state.value.currentSessionId == sessionId) return@launch
+            _state.value = if (restored) RecordingState.restored(sessionId, System.currentTimeMillis(), now)
+                           else RecordingState.Recording(sessionId, now)
             startWaveformTimer()
         }
     }
 
-    fun handleRecordStop(sessionId: Int) {
-        // Idempotent: skip if already Idle, to avoid triggering auto-sync repeatedly
-        if (_state.value is RecordingState.Idle) return
-        currentSessionId = -1L
+    fun handleRecordStop(sessionId: Long) {
         scope.launch {
+            val active = _state.value.currentSessionId ?: return@launch
+            if (sessionId > 0 && sessionId != active) return@launch
             stopWaveformTimer()
             _state.value = RecordingState.Idle
 
@@ -147,19 +136,17 @@ class RecordingManager private constructor() : RecordingManagerProtocol {
         }
     }
 
-    fun handleRecordPause(sessionId: Int) {
+    fun handleRecordPause(sessionId: Long) {
+        val now = SystemClock.elapsedRealtime()
         scope.launch {
-            _state.value = RecordingState.Paused(sessionId = sessionId.toLong())
+            _state.value = _state.value.pause(sessionId, now)
         }
     }
 
-    fun handleRecordResume(sessionId: Int, startTime: Int) {
-        val startMillis = startTime.toLong() * 1000
+    fun handleRecordResume(sessionId: Long, status: Int) {
+        val now = SystemClock.elapsedRealtime()
         scope.launch {
-            _state.value = RecordingState.Recording(
-                sessionId = sessionId.toLong(),
-                startedAt = startMillis
-            )
+            _state.value = _state.value.resume(sessionId, status, now)
         }
     }
 
